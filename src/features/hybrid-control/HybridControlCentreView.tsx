@@ -86,8 +86,8 @@ export function HybridControlCentreView() {
             Hybrid Intelligence Control Centre
           </h1>
           <p className="text-sm text-slate-600 mt-1">
-            Live verification of Chrome on-device inference, Cloud Gemini routing, actual execution
-            sources, and offline Firestore synchronisation.
+            Live verification of Firebase AI Logic hybrid inference, App Check posture, actual
+            execution sources, and organisation-scoped Firestore &amp; Storage synchronisation.
           </p>
         </div>
         <div className="flex items-center gap-2.5 shrink-0">
@@ -231,7 +231,41 @@ export function HybridControlCentreView() {
             </div>
 
             <div className="py-3 flex items-start justify-between gap-4">
-              <dt className="text-xs font-medium text-slate-500">Firebase Firestore</dt>
+              <dt className="text-xs font-medium text-slate-500">Firebase AI Logic SDK</dt>
+              <dd className="text-right max-w-xs">
+                <span
+                  className={`font-mono text-xs font-semibold ${
+                    readiness.firebaseAiLogicReady ? 'text-[#0F766E]' : 'text-amber-700'
+                  }`}
+                >
+                  {readiness.firebaseAiLogicReady ? 'Initialized (GoogleAIBackend)' : 'Unavailable'}
+                </span>
+                <p className="text-[11px] text-slate-500 mt-0.5">
+                  {readiness.firebaseAiLogicDetail}
+                </p>
+              </dd>
+            </div>
+
+            <div className="py-3 flex items-start justify-between gap-4">
+              <dt className="text-xs font-medium text-slate-500">Firebase App Check</dt>
+              <dd className="text-right max-w-xs">
+                <span
+                  className={`font-mono text-xs font-semibold ${
+                    readiness.appCheckStatus === 'active'
+                      ? 'text-emerald-700'
+                      : readiness.appCheckStatus === 'debug'
+                        ? 'text-blue-700'
+                        : 'text-amber-700'
+                  }`}
+                >
+                  {readiness.appCheckStatus}
+                </span>
+                <p className="text-[11px] text-slate-500 mt-0.5">{readiness.appCheckDetail}</p>
+              </dd>
+            </div>
+
+            <div className="py-3 flex items-start justify-between gap-4">
+              <dt className="text-xs font-medium text-slate-500">Firebase Firestore &amp; Storage</dt>
               <dd className="text-right">
                 <span
                   className={`font-mono text-xs font-semibold ${
@@ -241,8 +275,13 @@ export function HybridControlCentreView() {
                   {readiness.firebaseConnected ? 'Connected' : 'Disconnected'}
                 </span>
                 <p className="text-[11px] font-mono text-slate-500 mt-0.5">
-                  Project: {readiness.firebaseProjectId}
+                  Project: {readiness.firebaseProjectId} · Org: {user.orgId}
                 </p>
+                {readiness.storageBucket && (
+                  <p className="text-[11px] font-mono text-slate-400">
+                    Storage: {readiness.storageBucket}
+                  </p>
+                )}
               </dd>
             </div>
           </dl>
@@ -534,6 +573,9 @@ export function HybridControlCentreView() {
                     </td>
                     <td className="py-3 px-4 whitespace-nowrap">
                       <InferenceSourceLabel source={log.actualSource} />
+                      <div className="text-[10px] font-mono text-slate-400 mt-0.5">
+                        {log.engine || 'FIREBASE_AI_LOGIC'}
+                      </div>
                     </td>
                     <td className="py-3 px-4 font-mono text-slate-700 text-right whitespace-nowrap tabular-nums">
                       {log.durationMs} ms

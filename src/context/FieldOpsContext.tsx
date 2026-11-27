@@ -16,16 +16,27 @@ import type {
 import {
   auth,
   FIREBASE_PROJECT_ID,
+  FIREBASE_STORAGE_BUCKET,
+  getAppCheckDiagnostics,
   signInWithGoogle,
   signOutUser,
   testFirestoreConnection,
 } from '../services/firebase/client';
 import {
+  claimGuestRecordsForAccount,
+  countClaimableGuestRecords,
   ensureInitialSeedData,
   getMetaValue,
+  LOCAL_GUEST_ORG_ID,
+  LOCAL_GUEST_SCOPE,
   localStore,
   setMetaValue,
 } from '../services/storage/indexeddb';
+import { computePhotoSyncState } from '../services/storage/photo-storage';
+import {
+  getFirebaseAILogicDiagnostics,
+  prepareFirebaseDeviceModel,
+} from '../services/ai/firebase-ai-logic';
 import {
   detectBrowserEnvironment,
   prepareChromeLocalModel,
@@ -37,9 +48,10 @@ import {
   formatInspectionContext,
 } from '../services/ai/inference-router';
 import {
-  ensureUserProfileInFirestore,
+  buildDeterministicOrgId,
+  ensureUserProfileAndOrgInFirestore,
   processOfflineSyncQueue,
-  pullRemoteRecordsForUser,
+  pullRemoteRecordsForOrganisation,
   queueEntityForSync,
   type SyncRunSummary,
 } from '../services/sync/sync-engine';
@@ -59,6 +71,8 @@ interface FieldOpsContextValue {
   equipment: EquipmentRecord[];
   inferenceLogs: InferenceLogEntry[];
   syncQueue: SyncQueueItem[];
+  claimableGuestCount: number;
+  claimGuestOfflineRecords: () => Promise<number>;
   lastSyncedAt: string | null;
   isSyncing: boolean;
   readiness: EnvironmentReadiness;
@@ -74,7 +88,20 @@ interface FieldOpsContextValue {
   createInspection: (
     data: Omit<
       InspectionRecord,
-      'id' | 'reference' | 'ownerId' | 'syncState' | 'aiResults' | 'aiSummary' | 'lastInferenceSource' | 'createdAt' | 'updatedAt'
+      | 'id'
+      | 'reference'
+      | 'orgId'
+      | 'accountScope'
+      | 'createdByUid'
+      | 'ownerId'
+      | 'photoSyncState'
+      | 'syncState'
+      | 'version'
+      | 'aiResults'
+      | 'aiSummary'
+      | 'lastInferenceSource'
+      | 'createdAt'
+      | 'updatedAt'
     >
   ) => Promise<InspectionRecord>;
   updateInspection: (record: InspectionRecord, queueSync?: boolean) => Promise<void>;
@@ -88,11 +115,34 @@ interface FieldOpsContextValue {
     mode: ConfiguredInferenceMode
   ) => Promise<{ result: AIResultRecord; fallbackNotice?: string }>;
   createWorkOrder: (
-    data: Omit<WorkOrderRecord, 'id' | 'reference' | 'ownerId' | 'syncState' | 'createdAt' | 'updatedAt'>
+    data: Omit<
+      WorkOrderRecord,
+      | 'id'
+      | 'reference'
+      | 'orgId'
+      | 'accountScope'
+      | 'createdByUid'
+      | 'ownerId'
+      | 'syncState'
+      | 'version'
+      | 'createdAt'
+      | 'updatedAt'
+    >
   ) => Promise<WorkOrderRecord>;
   updateWorkOrder: (record: WorkOrderRecord) => Promise<void>;
   addEquipment: (
-    data: Omit<EquipmentRecord, 'id' | 'ownerId' | 'syncState' | 'createdAt' | 'updatedAt'>
+    data: Omit<
+      EquipmentRecord,
+      | 'id'
+      | 'orgId'
+      | 'accountScope'
+      | 'createdByUid'
+      | 'ownerId'
+      | 'syncState'
+      | 'version'
+      | 'createdAt'
+      | 'updatedAt'
+    >
   ) => Promise<EquipmentRecord>;
   triggerSyncNow: () => Promise<SyncRunSummary>;
   toast: ToastMessage | null;
@@ -103,9 +153,10 @@ interface FieldOpsContextValue {
 const FieldOpsContext = createContext<FieldOpsContextValue | null>(null);
 
 const DEFAULT_USER: UserProfileRecord = {
-  uid: 'local_technician',
+  uid: LOCAL_GUEST_SCOPE,
   displayName: 'Chinedu Okafor',
-  email: 'Offline Field Session',
+  email: 'Offline Guest Session',
+  orgId: LOCAL_GUEST_ORG_ID,
   orgName: 'Helios Grid Services Nigeria',
   role: 'supervisor',
   isAuthenticated: false,
@@ -119,6 +170,7 @@ export function FieldOpsProvider({ children }: { children: React.ReactNode }) {
   const [equipment, setEquipment] = useState<EquipmentRecord[]>([]);
   const [inferenceLogs, setInferenceLogs] = useState<InferenceLogEntry[]>([]);
   const [syncQueue, setSyncQueue] = useState<SyncQueueItem[]>([]);
+  const [claimableGuestCount, setClaimableGuestCount] = useState(0);
   const [lastSyncedAt, setLastSyncedAt] = useState<string | null>(null);
   const [isSyncing, setIsSyncing] = useState(false);
   const [isPreparingLocalModel, setIsPreparingLocalModel] = useState(false);
@@ -130,14 +182,24 @@ export function FieldOpsProvider({ children }: { children: React.ReactNode }) {
   );
   const [toast, setToast] = useState<ToastMessage | null>(null);
 
+  const accountScope = user.isAuthenticated ? user.uid : LOCAL_GUEST_SCOPE;
+
   const browserInfo = detectBrowserEnvironment();
+  const initialAiLogic = getFirebaseAILogicDiagnostics();
+  const initialAppCheck = getAppCheckDiagnostics();
+
   const [readiness, setReadiness] = useState<EnvironmentReadiness>({
     browserName: browserInfo.browserName,
     chromeVersion: browserInfo.chromeVersion,
     meetsChromeMinimum: browserInfo.meetsChromeMinimum,
+    firebaseAiLogicReady: initialAiLogic.ready,
+    firebaseAiLogicDetail: initialAiLogic.detail,
+    appCheckStatus: initialAppCheck.status,
+    appCheckDetail: initialAppCheck.detail,
+    storageBucket: FIREBASE_STORAGE_BUCKET,
     localAvailability: 'checking',
     localDownloadProgress: null,
-    localDetail: 'Probing Chrome Prompt API readiness...',
+    localDetail: 'Probing on-device model readiness...',
     cloudApiReachable: false,
     cloudModelName: 'gemini-4-hydrogen',
     cloudDetail: 'Checking Cloud Gemini API status...',
@@ -163,26 +225,37 @@ export function FieldOpsProvider({ children }: { children: React.ReactNode }) {
     return () => clearTimeout(timer);
   }, [toast]);
 
-  const reloadLocalStores = useCallback(async () => {
-    const [ins, wo, eq, logs, q, lastSync] = await Promise.all([
-      localStore.getInspections(),
-      localStore.getWorkOrders(),
-      localStore.getEquipment(),
-      localStore.getInferenceLogs(),
-      localStore.getSyncQueue(),
-      getMetaValue<string>('last_synced_at'),
-    ]);
-    setInspections(ins);
-    setWorkOrders(wo);
-    setEquipment(eq);
-    setInferenceLogs(logs);
-    setSyncQueue(q);
-    setLastSyncedAt(lastSync);
-  }, []);
+  const reloadLocalStores = useCallback(
+    async (scopeOverride?: string) => {
+      const activeScope = scopeOverride || accountScope;
+      const [ins, wo, eq, logs, q, lastSync, allInsRaw] = await Promise.all([
+        localStore.getInspections(activeScope),
+        localStore.getWorkOrders(activeScope),
+        localStore.getEquipment(activeScope),
+        localStore.getInferenceLogs(activeScope),
+        localStore.getSyncQueue(activeScope),
+        getMetaValue<string>(`last_synced_at_${activeScope}`),
+        localStore.getAllInspectionsRaw(),
+      ]);
+      setInspections(ins);
+      setWorkOrders(wo);
+      setEquipment(eq);
+      setInferenceLogs(logs);
+      setSyncQueue(q);
+      setLastSyncedAt(lastSync);
+      setClaimableGuestCount(
+        activeScope === LOCAL_GUEST_SCOPE ? 0 : countClaimableGuestRecords(allInsRaw)
+      );
+    },
+    [accountScope]
+  );
 
   const refreshEnvironmentReadiness = useCallback(async () => {
     const browser = detectBrowserEnvironment();
-    const isNowOnline = (typeof navigator !== 'undefined' ? navigator.onLine : true) && !offlineOverride;
+    const aiLogic = getFirebaseAILogicDiagnostics();
+    const appCheckDiag = getAppCheckDiagnostics();
+    const isNowOnline =
+      (typeof navigator !== 'undefined' ? navigator.onLine : true) && !offlineOverride;
 
     const [localProbe, cloudHealth, fbConnected] = await Promise.all([
       probeLocalModelAvailability(),
@@ -201,6 +274,11 @@ export function FieldOpsProvider({ children }: { children: React.ReactNode }) {
       browserName: browser.browserName,
       chromeVersion: browser.chromeVersion,
       meetsChromeMinimum: browser.meetsChromeMinimum,
+      firebaseAiLogicReady: aiLogic.ready,
+      firebaseAiLogicDetail: aiLogic.detail,
+      appCheckStatus: appCheckDiag.status,
+      appCheckDetail: appCheckDiag.detail,
+      storageBucket: FIREBASE_STORAGE_BUCKET,
       localAvailability: localProbe.availability,
       localDetail: localProbe.detail,
       cloudApiReachable: cloudHealth.cloudAvailable,
@@ -215,7 +293,7 @@ export function FieldOpsProvider({ children }: { children: React.ReactNode }) {
     }));
   }, [offlineOverride]);
 
-  // Initial boot: seed IndexedDB, load records, probe environment
+  // Initial boot: seed guest IndexedDB workspace, load active partition, probe environment
   useEffect(() => {
     let active = true;
     (async () => {
@@ -229,7 +307,7 @@ export function FieldOpsProvider({ children }: { children: React.ReactNode }) {
           role: savedRole || prev.role,
         }));
       }
-      await reloadLocalStores();
+      await reloadLocalStores(LOCAL_GUEST_SCOPE);
       if (active) setReady(true);
       await refreshEnvironmentReadiness();
     })();
@@ -260,28 +338,31 @@ export function FieldOpsProvider({ children }: { children: React.ReactNode }) {
     refreshEnvironmentReadiness();
   }, [navigatorOnline, offlineOverride, refreshEnvironmentReadiness]);
 
-  // Firebase Auth listener
+  // Firebase Auth listener — strict account-partitioned workspace switch
   useEffect(() => {
     const unsubscribe = onAuthStateChanged(auth, async (fbUser) => {
       if (fbUser) {
         try {
           const savedOrg = (await getMetaValue<string>('org_name')) || 'Helios Grid Services Nigeria';
-          const profile = await ensureUserProfileInFirestore(savedOrg);
+          const profile = await ensureUserProfileAndOrgInFirestore(savedOrg);
           if (profile) {
             setUser(profile);
-            await pullRemoteRecordsForUser();
-            await reloadLocalStores();
+            await pullRemoteRecordsForOrganisation(profile.orgId, profile.role);
+            await reloadLocalStores(profile.uid);
           }
         } catch (err) {
-          console.error('Failed to load Firestore profile:', err);
+          console.error('Failed to initialize organisation workspace in Firestore:', err);
+          const fallbackOrgId = buildDeterministicOrgId(fbUser.uid);
           setUser({
             uid: fbUser.uid,
             displayName: fbUser.displayName || 'Field Technician',
             email: fbUser.email || '',
+            orgId: fallbackOrgId,
             orgName: 'Helios Grid Services Nigeria',
-            role: fbUser.email === 'gsimeon2k@gmail.com' ? 'supervisor' : 'technician',
+            role: 'technician',
             isAuthenticated: true,
           });
+          await reloadLocalStores(fbUser.uid);
         }
       } else {
         const savedOrg = (await getMetaValue<string>('org_name')) || DEFAULT_USER.orgName;
@@ -291,10 +372,27 @@ export function FieldOpsProvider({ children }: { children: React.ReactNode }) {
           orgName: savedOrg,
           role: savedRole,
         });
+        await reloadLocalStores(LOCAL_GUEST_SCOPE);
       }
     });
     return () => unsubscribe();
   }, [reloadLocalStores]);
+
+  const claimGuestOfflineRecords = useCallback(async (): Promise<number> => {
+    if (!user.isAuthenticated) {
+      notify('warning', 'Sign in with Google first to import offline guest records into your organisation.');
+      return 0;
+    }
+    const count = await claimGuestRecordsForAccount(user.uid, user.orgId, user.orgName);
+    await reloadLocalStores(user.uid);
+    if (count > 0) {
+      notify(
+        'success',
+        `Imported ${count} offline guest record(s) into ${user.orgName} and queued them for Firestore sync.`
+      );
+    }
+    return count;
+  }, [notify, reloadLocalStores, user.isAuthenticated, user.orgId, user.orgName, user.uid]);
 
   const setOfflineOverride = useCallback(
     (offline: boolean) => {
@@ -315,27 +413,37 @@ export function FieldOpsProvider({ children }: { children: React.ReactNode }) {
       ...prev,
       localAvailability: 'downloading',
       localDownloadProgress: 0,
-      localDetail: 'Initializing Chrome Built-in Gemini Nano model...',
+      localDetail: 'Initializing on-device Gemini Nano model via Firebase AI Logic...',
     }));
     try {
-      const result = await prepareChromeLocalModel((pct) => {
-        setReadiness((prev) => ({
-          ...prev,
-          localAvailability: pct < 100 ? 'downloading' : 'available',
-          localDownloadProgress: pct,
-          localDetail:
-            pct < 100
-              ? `Downloading on-device model weights (${pct}%)...`
-              : 'On-device model ready for offline inference.',
-        }));
-      });
-      setReadiness((prev) => ({
-        ...prev,
-        localAvailability: result.availability,
-        localDetail: result.detail,
-        localDownloadProgress: result.availability === 'available' ? 100 : null,
-      }));
-      notify('success', 'On-device Chrome AI model is initialized and ready.');
+      try {
+        await prepareFirebaseDeviceModel((pct) => {
+          setReadiness((prev) => ({
+            ...prev,
+            localAvailability: pct < 100 ? 'downloading' : 'available',
+            localDownloadProgress: pct,
+            localDetail:
+              pct < 100
+                ? `Downloading on-device model weights via Firebase AI Logic (${pct}%)...`
+                : 'On-device model ready for offline hybrid inference.',
+          }));
+        });
+      } catch {
+        // Fallback to direct Chrome LanguageModel initialization if Firebase wrapper threw
+        await prepareChromeLocalModel((pct) => {
+          setReadiness((prev) => ({
+            ...prev,
+            localAvailability: pct < 100 ? 'downloading' : 'available',
+            localDownloadProgress: pct,
+            localDetail:
+              pct < 100
+                ? `Downloading Chrome on-device model weights (${pct}%)...`
+                : 'On-device model ready for offline inference.',
+          }));
+        });
+      }
+      await refreshEnvironmentReadiness();
+      notify('success', 'On-device Gemini Nano model is initialized and ready.');
     } catch (err) {
       const message = err instanceof Error ? err.message : 'Unable to prepare local AI model.';
       await refreshEnvironmentReadiness();
@@ -352,7 +460,10 @@ export function FieldOpsProvider({ children }: { children: React.ReactNode }) {
     }
     try {
       await signInWithGoogle();
-      notify('success', 'Signed in with Google. Cloud Firestore synchronisation is now enabled.');
+      notify(
+        'success',
+        'Signed in with Google. Organisation-scoped Cloud Firestore & Storage sync enabled.'
+      );
     } catch (err) {
       const message = err instanceof Error ? err.message : 'Google Sign-In failed.';
       notify('error', message);
@@ -361,7 +472,7 @@ export function FieldOpsProvider({ children }: { children: React.ReactNode }) {
 
   const signOut = useCallback(async () => {
     await signOutUser();
-    notify('info', 'Signed out. Local IndexedDB records remain available on this device.');
+    notify('info', 'Signed out. Your local partition remains isolated on this device.');
   }, [notify]);
 
   const updateOrganisationSettings = useCallback(
@@ -384,17 +495,22 @@ export function FieldOpsProvider({ children }: { children: React.ReactNode }) {
   const triggerSyncNow = useCallback(async (): Promise<SyncRunSummary> => {
     setIsSyncing(true);
     try {
-      const summary = await processOfflineSyncQueue(effectiveOnline);
+      const summary = await processOfflineSyncQueue(effectiveOnline, user.orgId);
       await reloadLocalStores();
       if (summary.skippedReason) {
         notify('warning', summary.skippedReason);
-      } else if (summary.failedCount > 0) {
+      } else if (summary.failedCount > 0 || summary.photosFailed > 0) {
         notify(
-          'error',
-          `Synced ${summary.syncedCount} record(s); ${summary.failedCount} failed and remain preserved locally for retry.`
+          'warning',
+          `Synced ${summary.syncedCount} record(s) & ${summary.photosUploaded} photo(s); ${summary.failedCount} record(s) / ${summary.photosFailed} photo(s) preserved locally for retry.`
         );
       } else if (summary.syncedCount > 0) {
-        notify('success', `Synchronised ${summary.syncedCount} queued record(s) to Cloud Firestore.`);
+        notify(
+          'success',
+          `Synchronised ${summary.syncedCount} record(s)${
+            summary.photosUploaded > 0 ? ` and ${summary.photosUploaded} photo(s) to Firebase Storage` : ''
+          }.`
+        );
       } else {
         notify('info', 'All field records are already synchronised.');
       }
@@ -402,18 +518,22 @@ export function FieldOpsProvider({ children }: { children: React.ReactNode }) {
     } finally {
       setIsSyncing(false);
     }
-  }, [effectiveOnline, notify, reloadLocalStores]);
+  }, [effectiveOnline, notify, reloadLocalStores, user.orgId]);
 
   const { persistInspectionRecord } = useOfflineInspectionPersistence({
     effectiveOnline,
     isAuthenticated: user.isAuthenticated,
+    orgId: user.orgId,
+    accountScope,
     syncQueue,
-    onStoresUpdated: reloadLocalStores,
+    onStoresUpdated: () => reloadLocalStores(),
     onAutoSyncComplete: (summary) => {
       if (summary.syncedCount > 0) {
         notify(
           'success',
-          `Auto-synchronised ${summary.syncedCount} offline queued record${summary.syncedCount === 1 ? '' : 's'} to Cloud Firestore.`
+          `Auto-synchronised ${summary.syncedCount} offline queued record${
+            summary.syncedCount === 1 ? '' : 's'
+          } to organisation Firestore.`
         );
       } else if (summary.failedCount > 0) {
         notify(
@@ -430,13 +550,23 @@ export function FieldOpsProvider({ children }: { children: React.ReactNode }) {
       const seq = String(inspections.length + 42).padStart(4, '0');
       const id = `ins_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
       const reference = `INS-2026-${seq}`;
+      const taggedPhotos = data.photos.map((p) => ({
+        ...p,
+        uploadState: p.uploadState || ('local_only' as const),
+      }));
       const record: InspectionRecord = {
         ...data,
+        photos: taggedPhotos,
+        photoSyncState: computePhotoSyncState(taggedPhotos),
         id,
         reference,
+        orgId: user.orgId,
+        accountScope,
+        createdByUid: user.uid,
         ownerId: user.uid,
         orgName: data.orgName || user.orgName,
         syncState: 'pending_sync',
+        version: 0, // persistInspectionRecord increments to 1
         aiResults: [],
         aiSummary: '',
         lastInferenceSource: 'NONE',
@@ -444,9 +574,9 @@ export function FieldOpsProvider({ children }: { children: React.ReactNode }) {
         updatedAt: now,
       };
       await persistInspectionRecord(record, { queueSync: true });
-      return record;
+      return { ...record, version: 1 };
     },
-    [inspections.length, persistInspectionRecord, user.orgName, user.uid]
+    [accountScope, inspections.length, persistInspectionRecord, user.orgId, user.orgName, user.uid]
   );
 
   const updateInspection = useCallback(
@@ -467,27 +597,42 @@ export function FieldOpsProvider({ children }: { children: React.ReactNode }) {
           inspectionId: inspection.id,
           inspectionReference: inspection.reference,
           ownerId: user.uid,
+          orgId: user.orgId,
+          accountScope,
           effectiveOnline,
           photos: inspection.photos,
         });
 
         await localStore.saveInferenceLog(logEntry);
-        await queueEntityForSync('inference_log', logEntry.id, `${inspection.reference} (${result.actualSource})`);
+        await queueEntityForSync(
+          'inference_log',
+          logEntry.id,
+          `${inspection.reference} (${result.actualSource})`,
+          user.orgId,
+          accountScope
+        );
 
         const updatedInspection: InspectionRecord = {
           ...inspection,
           aiResults: [result, ...inspection.aiResults],
           aiSummary: result.output.summary,
           lastInferenceSource: result.actualSource,
+          version: (inspection.version || 1) + 1,
           syncState: 'pending_sync',
           updatedAt: new Date().toISOString(),
         };
         await localStore.saveInspection(updatedInspection);
-        await queueEntityForSync('inspection', updatedInspection.id, updatedInspection.reference);
+        await queueEntityForSync(
+          'inspection',
+          updatedInspection.id,
+          updatedInspection.reference,
+          user.orgId,
+          accountScope
+        );
         await reloadLocalStores();
 
         if (effectiveOnline && user.isAuthenticated) {
-          processOfflineSyncQueue(true).then(() => reloadLocalStores());
+          processOfflineSyncQueue(true, user.orgId).then(() => reloadLocalStores());
         }
 
         return { result, fallbackNotice };
@@ -500,7 +645,7 @@ export function FieldOpsProvider({ children }: { children: React.ReactNode }) {
         throw err;
       }
     },
-    [effectiveOnline, reloadLocalStores, user.isAuthenticated, user.uid]
+    [accountScope, effectiveOnline, reloadLocalStores, user.isAuthenticated, user.orgId, user.uid]
   );
 
   const runWorkbenchAI: FieldOpsContextValue['runWorkbenchAI'] = useCallback(
@@ -513,13 +658,21 @@ export function FieldOpsProvider({ children }: { children: React.ReactNode }) {
           inspectionId: 'poc_workbench',
           inspectionReference: 'HYBRID-POC',
           ownerId: user.uid,
+          orgId: user.orgId,
+          accountScope,
           effectiveOnline,
         });
         await localStore.saveInferenceLog(logEntry);
-        await queueEntityForSync('inference_log', logEntry.id, `HYBRID-POC (${result.actualSource})`);
+        await queueEntityForSync(
+          'inference_log',
+          logEntry.id,
+          `HYBRID-POC (${result.actualSource})`,
+          user.orgId,
+          accountScope
+        );
         await reloadLocalStores();
         if (effectiveOnline && user.isAuthenticated) {
-          processOfflineSyncQueue(true).then(() => reloadLocalStores());
+          processOfflineSyncQueue(true, user.orgId).then(() => reloadLocalStores());
         }
         return { result, fallbackNotice };
       } catch (err) {
@@ -531,7 +684,7 @@ export function FieldOpsProvider({ children }: { children: React.ReactNode }) {
         throw err;
       }
     },
-    [effectiveOnline, reloadLocalStores, user.isAuthenticated, user.uid]
+    [accountScope, effectiveOnline, reloadLocalStores, user.isAuthenticated, user.orgId, user.uid]
   );
 
   const createWorkOrder: FieldOpsContextValue['createWorkOrder'] = useCallback(
@@ -544,38 +697,52 @@ export function FieldOpsProvider({ children }: { children: React.ReactNode }) {
         ...data,
         id,
         reference,
+        orgId: user.orgId,
+        accountScope,
+        createdByUid: user.uid,
         ownerId: user.uid,
         orgName: data.orgName || user.orgName,
         syncState: 'pending_sync',
+        version: 1,
         createdAt: now,
         updatedAt: now,
       };
       await localStore.saveWorkOrder(record);
-      await queueEntityForSync('work_order', record.id, record.reference);
+      await queueEntityForSync('work_order', record.id, record.reference, user.orgId, accountScope);
       await reloadLocalStores();
       if (effectiveOnline && user.isAuthenticated) {
-        processOfflineSyncQueue(true).then(() => reloadLocalStores());
+        processOfflineSyncQueue(true, user.orgId).then(() => reloadLocalStores());
       }
       return record;
     },
-    [effectiveOnline, reloadLocalStores, user.isAuthenticated, user.orgName, user.uid, workOrders.length]
+    [
+      accountScope,
+      effectiveOnline,
+      reloadLocalStores,
+      user.isAuthenticated,
+      user.orgId,
+      user.orgName,
+      user.uid,
+      workOrders.length,
+    ]
   );
 
   const updateWorkOrder = useCallback(
     async (record: WorkOrderRecord) => {
       const updated: WorkOrderRecord = {
         ...record,
+        version: (record.version || 1) + 1,
         syncState: 'pending_sync',
         updatedAt: new Date().toISOString(),
       };
       await localStore.saveWorkOrder(updated);
-      await queueEntityForSync('work_order', updated.id, updated.reference);
+      await queueEntityForSync('work_order', updated.id, updated.reference, updated.orgId, accountScope);
       await reloadLocalStores();
       if (effectiveOnline && user.isAuthenticated) {
-        processOfflineSyncQueue(true).then(() => reloadLocalStores());
+        processOfflineSyncQueue(true, user.orgId).then(() => reloadLocalStores());
       }
     },
-    [effectiveOnline, reloadLocalStores, user.isAuthenticated]
+    [accountScope, effectiveOnline, reloadLocalStores, user.isAuthenticated, user.orgId]
   );
 
   const addEquipment: FieldOpsContextValue['addEquipment'] = useCallback(
@@ -585,21 +752,31 @@ export function FieldOpsProvider({ children }: { children: React.ReactNode }) {
       const record: EquipmentRecord = {
         ...data,
         id,
+        orgId: user.orgId,
+        accountScope,
+        createdByUid: user.uid,
         ownerId: user.uid,
         orgName: data.orgName || user.orgName,
         syncState: 'pending_sync',
+        version: 1,
         createdAt: now,
         updatedAt: now,
       };
       await localStore.saveEquipment(record);
-      await queueEntityForSync('equipment', record.id, record.serialNumber || record.model);
+      await queueEntityForSync(
+        'equipment',
+        record.id,
+        record.serialNumber || record.model,
+        user.orgId,
+        accountScope
+      );
       await reloadLocalStores();
       if (effectiveOnline && user.isAuthenticated) {
-        processOfflineSyncQueue(true).then(() => reloadLocalStores());
+        processOfflineSyncQueue(true, user.orgId).then(() => reloadLocalStores());
       }
       return record;
     },
-    [effectiveOnline, reloadLocalStores, user.isAuthenticated, user.orgName, user.uid]
+    [accountScope, effectiveOnline, reloadLocalStores, user.isAuthenticated, user.orgId, user.orgName, user.uid]
   );
 
   return (
@@ -612,6 +789,8 @@ export function FieldOpsProvider({ children }: { children: React.ReactNode }) {
         equipment,
         inferenceLogs,
         syncQueue,
+        claimableGuestCount,
+        claimGuestOfflineRecords,
         lastSyncedAt,
         isSyncing,
         readiness,

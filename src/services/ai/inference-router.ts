@@ -2,10 +2,13 @@ import type {
   AIResultRecord,
   AITaskType,
   ConfiguredInferenceMode,
+  InferenceEngine,
   InferenceLogEntry,
   InspectionPhoto,
   InspectionRecord,
+  VerifiedInferenceSource,
 } from '../../types/fieldops';
+import { runFirebaseAILogicInference } from './firebase-ai-logic';
 import { runChromeOnDeviceInference, probeLocalModelAvailability } from './local-inference';
 import { runCloudGeminiInference } from './cloud-inference';
 
@@ -44,6 +47,8 @@ export interface ExecuteInferenceParams {
   inspectionId: string;
   inspectionReference: string;
   ownerId: string;
+  orgId: string;
+  accountScope: string;
   effectiveOnline: boolean;
   photos?: InspectionPhoto[];
 }
@@ -54,8 +59,78 @@ export interface ExecuteInferenceOutcome {
   fallbackNotice?: string;
 }
 
+export interface InferenceDependencies {
+  runFirebaseAI: typeof runFirebaseAILogicInference;
+  runChromeLocal: typeof runChromeOnDeviceInference;
+  probeLocal: typeof probeLocalModelAvailability;
+  runServerCloud: typeof runCloudGeminiInference;
+}
+
+const DEFAULT_DEPS: InferenceDependencies = {
+  runFirebaseAI: runFirebaseAILogicInference,
+  runChromeLocal: runChromeOnDeviceInference,
+  probeLocal: probeLocalModelAvailability,
+  runServerCloud: runCloudGeminiInference,
+};
+
+function buildOutcome(params: {
+  resultId: string;
+  logId: string;
+  task: AITaskType;
+  taskLabel: string;
+  mode: ConfiguredInferenceMode;
+  actualSource: Exclude<VerifiedInferenceSource, 'NONE' | 'FAILED'>;
+  engine: InferenceEngine;
+  modelLabel: string;
+  durationMs: number;
+  output: AIResultRecord['output'];
+  ownerId: string;
+  orgId: string;
+  accountScope: string;
+  inspectionId: string;
+  inspectionReference: string;
+  fallbackNotice?: string;
+}): ExecuteInferenceOutcome {
+  const timestamp = new Date().toISOString();
+  const result: AIResultRecord = {
+    id: params.resultId,
+    task: params.task,
+    taskLabel: params.taskLabel,
+    configuredMode: params.mode,
+    actualSource: params.actualSource,
+    engine: params.engine,
+    modelLabel: params.modelLabel,
+    durationMs: params.durationMs,
+    timestamp,
+    output: params.output,
+    savedToInspection: false,
+    technicianEdited: false,
+  };
+  const logEntry: InferenceLogEntry = {
+    id: params.logId,
+    orgId: params.orgId,
+    accountScope: params.accountScope,
+    ownerId: params.ownerId,
+    inspectionId: params.inspectionId,
+    inspectionReference: params.inspectionReference,
+    task: params.task,
+    taskLabel: params.taskLabel,
+    configuredMode: params.mode,
+    actualSource: params.actualSource,
+    engine: params.engine,
+    modelLabel: params.modelLabel,
+    status: 'completed',
+    durationMs: params.durationMs,
+    errorMessage: '',
+    timestamp,
+    syncedToCloud: false,
+  };
+  return { result, logEntry, fallbackNotice: params.fallbackNotice };
+}
+
 export async function executeHybridInference(
-  params: ExecuteInferenceParams
+  params: ExecuteInferenceParams,
+  deps: InferenceDependencies = DEFAULT_DEPS
 ): Promise<ExecuteInferenceOutcome> {
   const {
     task,
@@ -64,12 +139,16 @@ export async function executeHybridInference(
     inspectionId,
     inspectionReference,
     ownerId,
+    orgId,
+    accountScope,
     effectiveOnline,
     photos = [],
   } = params;
 
   if (!inspectionContext || inspectionContext.trim().length < 5) {
-    throw new Error('Please enter at least 5 characters of inspection observations before running AI analysis.');
+    throw new Error(
+      'Please enter at least 5 characters of inspection observations before running AI analysis.'
+    );
   }
 
   const started = performance.now();
@@ -78,212 +157,248 @@ export async function executeHybridInference(
   const resultId = `ai_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
 
   try {
-    // Path 1: Strict On-Device (Never falls back to cloud)
+    // PATH 1: STRICT ON-DEVICE (Never falls back to cloud under any circumstance)
     if (mode === 'ONLY_ON_DEVICE') {
-      const localRes = await runChromeOnDeviceInference(task, inspectionContext);
-      const timestamp = new Date().toISOString();
-      const result: AIResultRecord = {
-        id: resultId,
-        task,
-        taskLabel,
-        configuredMode: mode,
-        actualSource: 'FORCED_ON_DEVICE',
-        modelLabel: localRes.modelLabel,
-        durationMs: localRes.durationMs,
-        timestamp,
-        output: localRes.output,
-        savedToInspection: false,
-        technicianEdited: false,
-      };
-      const logEntry: InferenceLogEntry = {
-        id: logId,
-        ownerId,
-        inspectionId,
-        inspectionReference,
-        task,
-        taskLabel,
-        configuredMode: mode,
-        actualSource: 'FORCED_ON_DEVICE',
-        modelLabel: localRes.modelLabel,
-        status: 'completed',
-        durationMs: localRes.durationMs,
-        errorMessage: '',
-        timestamp,
-        syncedToCloud: false,
-      };
-      return { result, logEntry };
+      try {
+        const fbRes = await deps.runFirebaseAI('ONLY_ON_DEVICE', task, inspectionContext, []);
+        return buildOutcome({
+          resultId,
+          logId,
+          task,
+          taskLabel,
+          mode,
+          actualSource: 'FORCED_ON_DEVICE',
+          engine: 'FIREBASE_AI_LOGIC',
+          modelLabel: fbRes.modelLabel,
+          durationMs: fbRes.durationMs,
+          output: fbRes.output,
+          ownerId,
+          orgId,
+          accountScope,
+          inspectionId,
+          inspectionReference,
+        });
+      } catch (fbLocalErr) {
+        // Attempt direct Chrome Prompt API if Firebase AI adapter failed while local model is ready
+        const probe = await deps.probeLocal();
+        if (probe.availability === 'available') {
+          const localRes = await deps.runChromeLocal(task, inspectionContext);
+          return buildOutcome({
+            resultId,
+            logId,
+            task,
+            taskLabel,
+            mode,
+            actualSource: 'FORCED_ON_DEVICE',
+            engine: 'CHROME_PROMPT_API',
+            modelLabel: localRes.modelLabel,
+            durationMs: localRes.durationMs,
+            output: localRes.output,
+            ownerId,
+            orgId,
+            accountScope,
+            inspectionId,
+            inspectionReference,
+            fallbackNotice:
+              'Executed strictly on-device via Chrome Prompt API after Firebase AI Logic local adapter error.',
+          });
+        }
+        throw new Error(
+          `Strict on-device inference unavailable (${probe.availability}): ${
+            fbLocalErr instanceof Error ? fbLocalErr.message : 'No on-device model ready.'
+          }`
+        );
+      }
     }
 
-    // Path 2: Strict Cloud (Requires connectivity)
+    // PATH 2: STRICT CLOUD (Requires connectivity; never silently reports on-device)
     if (mode === 'ONLY_IN_CLOUD') {
       if (!effectiveOnline) {
         throw new Error(
           'Device is offline. Strict Cloud AI requests require internet connectivity. Switch to On-Device mode or save locally to enrich once online.'
         );
       }
-      const cloudRes = await runCloudGeminiInference(task, inspectionContext, photos);
-      const timestamp = new Date().toISOString();
-      const result: AIResultRecord = {
-        id: resultId,
-        task,
-        taskLabel,
-        configuredMode: mode,
-        actualSource: 'FORCED_IN_CLOUD',
-        modelLabel: cloudRes.modelLabel,
-        durationMs: cloudRes.durationMs,
-        timestamp,
-        output: cloudRes.output,
-        savedToInspection: false,
-        technicianEdited: false,
-      };
-      const logEntry: InferenceLogEntry = {
-        id: logId,
-        ownerId,
-        inspectionId,
-        inspectionReference,
-        task,
-        taskLabel,
-        configuredMode: mode,
-        actualSource: 'FORCED_IN_CLOUD',
-        modelLabel: cloudRes.modelLabel,
-        status: 'completed',
-        durationMs: cloudRes.durationMs,
-        errorMessage: '',
-        timestamp,
-        syncedToCloud: false,
-      };
-      return { result, logEntry };
-    }
-
-    // Path 3: Hybrid (PREFER_ON_DEVICE — try real local model first, transparent fallback to Cloud)
-    const probe = await probeLocalModelAvailability();
-    if (probe.availability === 'available') {
       try {
-        const localRes = await runChromeOnDeviceInference(task, inspectionContext);
-        const timestamp = new Date().toISOString();
-        const result: AIResultRecord = {
-          id: resultId,
+        const fbRes = await deps.runFirebaseAI('ONLY_IN_CLOUD', task, inspectionContext, photos);
+        return buildOutcome({
+          resultId,
+          logId,
           task,
           taskLabel,
-          configuredMode: mode,
-          actualSource: 'ON_DEVICE',
-          modelLabel: localRes.modelLabel,
-          durationMs: localRes.durationMs,
-          timestamp,
-          output: localRes.output,
-          savedToInspection: false,
-          technicianEdited: false,
-        };
-        const logEntry: InferenceLogEntry = {
-          id: logId,
+          mode,
+          actualSource: 'FORCED_IN_CLOUD',
+          engine: 'FIREBASE_AI_LOGIC',
+          modelLabel: fbRes.modelLabel,
+          durationMs: fbRes.durationMs,
+          output: fbRes.output,
           ownerId,
+          orgId,
+          accountScope,
           inspectionId,
           inspectionReference,
+        });
+      } catch (fbCloudErr) {
+        const cloudRes = await deps.runServerCloud(task, inspectionContext, photos);
+        const reason = fbCloudErr instanceof Error ? fbCloudErr.message : 'Firebase AI Logic cloud call unavailable';
+        return buildOutcome({
+          resultId,
+          logId,
           task,
           taskLabel,
-          configuredMode: mode,
-          actualSource: 'ON_DEVICE',
-          modelLabel: localRes.modelLabel,
-          status: 'completed',
-          durationMs: localRes.durationMs,
-          errorMessage: '',
-          timestamp,
-          syncedToCloud: false,
-        };
-        return { result, logEntry };
-      } catch (localErr) {
-        if (!effectiveOnline) {
-          throw new Error(
-            `On-device inference failed while offline (${localErr instanceof Error ? localErr.message : 'unknown error'}). Cloud fallback unavailable without internet.`
-          );
-        }
-        const cloudRes = await runCloudGeminiInference(task, inspectionContext, photos);
-        const timestamp = new Date().toISOString();
-        const result: AIResultRecord = {
-          id: resultId,
-          task,
-          taskLabel,
-          configuredMode: mode,
-          actualSource: 'IN_CLOUD',
+          mode,
+          actualSource: 'FORCED_IN_CLOUD',
+          engine: 'SERVER_GEMINI_API',
           modelLabel: cloudRes.modelLabel,
           durationMs: cloudRes.durationMs,
-          timestamp,
           output: cloudRes.output,
-          savedToInspection: false,
-          technicianEdited: false,
-        };
-        const logEntry: InferenceLogEntry = {
-          id: logId,
           ownerId,
+          orgId,
+          accountScope,
           inspectionId,
           inspectionReference,
-          task,
-          taskLabel,
-          configuredMode: mode,
-          actualSource: 'IN_CLOUD',
-          modelLabel: cloudRes.modelLabel,
-          status: 'completed',
-          durationMs: cloudRes.durationMs,
-          errorMessage: '',
-          timestamp,
-          syncedToCloud: false,
-        };
-        return {
-          result,
-          logEntry,
-          fallbackNotice: 'Local inference error triggered transparent fallback to Cloud Gemini.',
-        };
+          fallbackNotice: `Firebase AI Logic cloud endpoint was unavailable (${reason.slice(0, 120)}); completed via authenticated server Gemini API.`,
+        });
       }
     }
 
-    // Local model not ready -> check connectivity for transparent Cloud fallback
+    // PATH 3: HYBRID (PREFER_ON_DEVICE via Firebase AI Logic SDK)
     if (!effectiveOnline) {
-      throw new Error(
-        `Local AI is not ready on this device (${probe.availability}) and the device is offline. Your inspection data remains safely stored locally; request Cloud AI once connectivity returns.`
-      );
+      // Never attempt cloud while offline; attempt strict on-device only
+      const probe = await deps.probeLocal();
+      if (probe.availability !== 'available') {
+        throw new Error(
+          `Local AI is not ready on this device (${probe.availability}) and the device is offline. Your inspection data remains safely stored locally; request Cloud AI once connectivity returns.`
+        );
+      }
+      try {
+        const fbLocal = await deps.runFirebaseAI('ONLY_ON_DEVICE', task, inspectionContext, []);
+        return buildOutcome({
+          resultId,
+          logId,
+          task,
+          taskLabel,
+          mode,
+          actualSource: 'ON_DEVICE',
+          engine: 'FIREBASE_AI_LOGIC',
+          modelLabel: fbLocal.modelLabel,
+          durationMs: fbLocal.durationMs,
+          output: fbLocal.output,
+          ownerId,
+          orgId,
+          accountScope,
+          inspectionId,
+          inspectionReference,
+        });
+      } catch {
+        const localRes = await deps.runChromeLocal(task, inspectionContext);
+        return buildOutcome({
+          resultId,
+          logId,
+          task,
+          taskLabel,
+          mode,
+          actualSource: 'ON_DEVICE',
+          engine: 'CHROME_PROMPT_API',
+          modelLabel: localRes.modelLabel,
+          durationMs: localRes.durationMs,
+          output: localRes.output,
+          ownerId,
+          orgId,
+          accountScope,
+          inspectionId,
+          inspectionReference,
+        });
+      }
     }
 
-    const cloudRes = await runCloudGeminiInference(task, inspectionContext, photos);
-    const timestamp = new Date().toISOString();
-    const result: AIResultRecord = {
-      id: resultId,
-      task,
-      taskLabel,
-      configuredMode: mode,
-      actualSource: 'IN_CLOUD',
-      modelLabel: cloudRes.modelLabel,
-      durationMs: cloudRes.durationMs,
-      timestamp,
-      output: cloudRes.output,
-      savedToInspection: false,
-      technicianEdited: false,
-    };
-    const logEntry: InferenceLogEntry = {
-      id: logId,
-      ownerId,
-      inspectionId,
-      inspectionReference,
-      task,
-      taskLabel,
-      configuredMode: mode,
-      actualSource: 'IN_CLOUD',
-      modelLabel: cloudRes.modelLabel,
-      status: 'completed',
-      durationMs: cloudRes.durationMs,
-      errorMessage: '',
-      timestamp,
-      syncedToCloud: false,
-    };
-    return {
-      result,
-      logEntry,
-      fallbackNotice: `Local model state was "${probe.availability}" — transparently routed to Cloud Gemini and recorded as IN_CLOUD.`,
-    };
+    // Online + PREFER_ON_DEVICE: Primary path is Firebase AI Logic Hybrid SDK
+    try {
+      const fbHybrid = await deps.runFirebaseAI(
+        'PREFER_ON_DEVICE',
+        task,
+        inspectionContext,
+        photos
+      );
+      return buildOutcome({
+        resultId,
+        logId,
+        task,
+        taskLabel,
+        mode,
+        actualSource: fbHybrid.actualSource,
+        engine: 'FIREBASE_AI_LOGIC',
+        modelLabel: fbHybrid.modelLabel,
+        durationMs: fbHybrid.durationMs,
+        output: fbHybrid.output,
+        ownerId,
+        orgId,
+        accountScope,
+        inspectionId,
+        inspectionReference,
+        fallbackNotice:
+          fbHybrid.actualSource === 'IN_CLOUD'
+            ? 'Firebase AI Logic hybrid router selected cloud execution because the on-device model was unavailable (recorded as IN_CLOUD).'
+            : undefined,
+      });
+    } catch (fbHybridErr) {
+      // If Firebase AI Logic cloud backend isn't enabled yet in Firebase Console, fall back transparently to authenticated server Gemini API
+      const probe = await deps.probeLocal();
+      if (probe.availability === 'available') {
+        try {
+          const localRes = await deps.runChromeLocal(task, inspectionContext);
+          return buildOutcome({
+            resultId,
+            logId,
+            task,
+            taskLabel,
+            mode,
+            actualSource: 'ON_DEVICE',
+            engine: 'CHROME_PROMPT_API',
+            modelLabel: localRes.modelLabel,
+            durationMs: localRes.durationMs,
+            output: localRes.output,
+            ownerId,
+            orgId,
+            accountScope,
+            inspectionId,
+            inspectionReference,
+          });
+        } catch {
+          // Proceed to authenticated server cloud fallback below
+        }
+      }
+
+      const cloudRes = await deps.runServerCloud(task, inspectionContext, photos);
+      const reason =
+        fbHybridErr instanceof Error
+          ? fbHybridErr.message
+          : 'Firebase AI Logic hybrid backend unavailable';
+      return buildOutcome({
+        resultId,
+        logId,
+        task,
+        taskLabel,
+        mode,
+        actualSource: 'IN_CLOUD',
+        engine: 'SERVER_GEMINI_API',
+        modelLabel: cloudRes.modelLabel,
+        durationMs: cloudRes.durationMs,
+        output: cloudRes.output,
+        ownerId,
+        orgId,
+        accountScope,
+        inspectionId,
+        inspectionReference,
+        fallbackNotice: `Local model state "${probe.availability}" and Firebase AI Logic cloud fallback unavailable (${reason.slice(0, 110)}) — transparently routed to authenticated server Gemini API (recorded as IN_CLOUD).`,
+      });
+    }
   } catch (err) {
     const durationMs = Math.round(performance.now() - started);
     const errorMessage = err instanceof Error ? err.message : 'Inference request failed.';
     const failedLog: InferenceLogEntry = {
       id: logId,
+      orgId,
+      accountScope,
       ownerId,
       inspectionId,
       inspectionReference,
@@ -291,7 +406,11 @@ export async function executeHybridInference(
       taskLabel,
       configuredMode: mode,
       actualSource: 'FAILED',
-      modelLabel: mode === 'ONLY_ON_DEVICE' ? 'Chrome On-Device' : 'Hybrid / Cloud Router',
+      engine: mode === 'ONLY_ON_DEVICE' ? 'FIREBASE_AI_LOGIC' : 'SERVER_GEMINI_API',
+      modelLabel:
+        mode === 'ONLY_ON_DEVICE'
+          ? 'Firebase AI Logic (On-Device)'
+          : 'Firebase AI Logic / Hybrid Router',
       status: 'failed',
       durationMs,
       errorMessage: errorMessage.slice(0, 500),

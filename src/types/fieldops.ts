@@ -12,6 +12,10 @@ export type InspectionStatus = 'draft' | 'submitted' | 'under_review' | 'approve
 
 export type SyncState = 'synced' | 'pending_sync' | 'sync_failed' | 'local_only';
 
+export type PhotoUploadState = 'local_only' | 'uploading' | 'uploaded' | 'failed';
+
+export type PhotoSyncSummaryState = 'none' | 'pending' | 'synced' | 'failed';
+
 export type WorkOrderPriority = 'Low' | 'Medium' | 'High' | 'Critical';
 
 export type WorkOrderStatus =
@@ -34,6 +38,11 @@ export type VerifiedInferenceSource =
   | 'FORCED_ON_DEVICE'
   | 'FORCED_IN_CLOUD'
   | 'FAILED';
+
+export type InferenceEngine =
+  | 'FIREBASE_AI_LOGIC'
+  | 'CHROME_PROMPT_API'
+  | 'SERVER_GEMINI_API';
 
 export type AITaskType =
   | 'structure_notes'
@@ -63,6 +72,7 @@ export interface AIResultRecord {
   taskLabel: string;
   configuredMode: ConfiguredInferenceMode;
   actualSource: Exclude<VerifiedInferenceSource, 'NONE' | 'FAILED'>;
+  engine: InferenceEngine;
   modelLabel: string;
   durationMs: number;
   timestamp: string;
@@ -77,11 +87,18 @@ export interface InspectionPhoto {
   mimeType: string;
   caption: string;
   capturedAt: string;
+  storagePath?: string;
+  downloadUrl?: string;
+  uploadState?: PhotoUploadState;
+  uploadError?: string;
 }
 
 export interface InspectionRecord {
   id: string;
   reference: string;
+  orgId: string;
+  accountScope: string;
+  createdByUid: string;
   ownerId: string;
   orgName: string;
   customerName: string;
@@ -103,9 +120,11 @@ export interface InspectionRecord {
   actionsPerformed: string;
   additionalNotes: string;
   photos: InspectionPhoto[];
+  photoSyncState?: PhotoSyncSummaryState;
   status: InspectionStatus;
   syncState: SyncState;
   syncError?: string;
+  version: number;
   aiResults: AIResultRecord[];
   aiSummary: string;
   lastInferenceSource: Exclude<VerifiedInferenceSource, 'FAILED'>;
@@ -117,6 +136,9 @@ export interface WorkOrderRecord {
   id: string;
   reference: string;
   inspectionId: string;
+  orgId: string;
+  accountScope: string;
+  createdByUid: string;
   ownerId: string;
   orgName: string;
   equipmentSummary: string;
@@ -130,12 +152,16 @@ export interface WorkOrderRecord {
   reviewedBy: string;
   syncState: SyncState;
   syncError?: string;
+  version: number;
   createdAt: string;
   updatedAt: string;
 }
 
 export interface EquipmentRecord {
   id: string;
+  orgId: string;
+  accountScope: string;
+  createdByUid: string;
   ownerId: string;
   orgName: string;
   category: EquipmentCategory;
@@ -148,12 +174,15 @@ export interface EquipmentRecord {
   installationDate: string;
   status: 'Operational' | 'Needs Inspection' | 'Fault Reported' | 'Decommissioned';
   syncState: SyncState;
+  version: number;
   createdAt: string;
   updatedAt: string;
 }
 
 export interface InferenceLogEntry {
   id: string;
+  orgId: string;
+  accountScope: string;
   ownerId: string;
   inspectionId: string;
   inspectionReference: string;
@@ -161,6 +190,7 @@ export interface InferenceLogEntry {
   taskLabel: string;
   configuredMode: ConfiguredInferenceMode;
   actualSource: VerifiedInferenceSource;
+  engine: InferenceEngine;
   modelLabel: string;
   status: 'completed' | 'failed';
   durationMs: number;
@@ -171,6 +201,8 @@ export interface InferenceLogEntry {
 
 export interface SyncQueueItem {
   id: string;
+  orgId: string;
+  accountScope: string;
   entityType: 'inspection' | 'work_order' | 'equipment' | 'inference_log';
   entityId: string;
   reference: string;
@@ -188,10 +220,17 @@ export type LocalModelAvailability =
   | 'unavailable'
   | 'unsupported_browser';
 
+export type AppCheckStatus = 'active' | 'debug' | 'unconfigured' | 'error';
+
 export interface EnvironmentReadiness {
   browserName: string;
   chromeVersion: number | null;
   meetsChromeMinimum: boolean;
+  firebaseAiLogicReady: boolean;
+  firebaseAiLogicDetail: string;
+  appCheckStatus: AppCheckStatus;
+  appCheckDetail: string;
+  storageBucket: string;
   localAvailability: LocalModelAvailability;
   localDownloadProgress: number | null;
   localDetail: string;
@@ -210,6 +249,7 @@ export interface UserProfileRecord {
   uid: string;
   displayName: string;
   email: string;
+  orgId: string;
   orgName: string;
   role: UserRole;
   isAuthenticated: boolean;

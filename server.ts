@@ -1,7 +1,12 @@
 import 'dotenv/config';
-import express from 'express';
+import express, { type Request, type Response } from 'express';
+import fs from 'fs';
+import http from 'http';
 import path from 'path';
 import { fileURLToPath } from 'url';
+import { z } from 'zod';
+import { getApp, getApps, initializeApp } from 'firebase-admin/app';
+import { getAuth } from 'firebase-admin/auth';
 import { GoogleGenAI, Type, ThinkingLevel } from '@google/genai';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -10,12 +15,29 @@ const __dirname = path.dirname(__filename);
 const PORT = Number(process.env.PORT) || 3000;
 const CLOUD_MODEL = 'gemini-4-hydrogen';
 
+// Load Firebase projectId from firebase-applet-config.json for zero-IAM verifyIdToken()
+let firebaseProjectId = process.env.FIREBASE_PROJECT_ID || '';
+try {
+  const cfgPath = path.resolve(__dirname, 'firebase-applet-config.json');
+  if (fs.existsSync(cfgPath)) {
+    const parsed = JSON.parse(fs.readFileSync(cfgPath, 'utf8')) as { projectId?: string };
+    if (parsed.projectId) {
+      firebaseProjectId = parsed.projectId;
+    }
+  }
+} catch {
+  // Ignore config read error; handled below
+}
+
+const adminApp = getApps().length
+  ? getApp()
+  : initializeApp(firebaseProjectId ? { projectId: firebaseProjectId } : undefined);
+const adminAuth = getAuth(adminApp);
+
 function getGenAIClient(): GoogleGenAI {
   const apiKey = process.env.GEMINI_API_KEY;
   if (!apiKey || apiKey === 'MY_GEMINI_API_KEY') {
-    throw new Error(
-      'Cloud Gemini API key is not configured on the server. Set GEMINI_API_KEY in Settings > Secrets.'
-    );
+    throw new Error('CLOUD_KEY_UNCONFIGURED');
   }
   return new GoogleGenAI({
     apiKey,
@@ -27,13 +49,76 @@ function getGenAIClient(): GoogleGenAI {
   });
 }
 
-type AITaskType =
-  | 'structure_notes'
-  | 'identify_missing'
-  | 'generate_checklist'
-  | 'cloud_analysis'
-  | 'maintenance_report'
-  | 'poc_workbench';
+// Strict request validation schema
+const MAX_BASE64_IMAGE_CHARS = Math.ceil(2.5 * 1024 * 1024 * 1.37); // ~2.5 MB decoded
+
+const InferRequestSchema = z.object({
+  task: z
+    .enum([
+      'structure_notes',
+      'identify_missing',
+      'generate_checklist',
+      'cloud_analysis',
+      'maintenance_report',
+      'poc_workbench',
+    ])
+    .default('cloud_analysis'),
+  inspectionContext: z
+    .string()
+    .trim()
+    .min(5, 'Inspection observation text must contain at least 5 characters.')
+    .max(8000, 'Inspection observation text exceeds the 8,000-character limit.'),
+  images: z
+    .array(
+      z.object({
+        mimeType: z.enum(['image/jpeg', 'image/png', 'image/webp']),
+        base64Data: z
+          .string()
+          .min(16)
+          .max(MAX_BASE64_IMAGE_CHARS, 'Image payload exceeds 2.5 MB limit.')
+          .regex(/^[A-Za-z0-9+/=\s]+$/, 'Invalid base64 image encoding.'),
+        caption: z.string().max(200).optional(),
+      })
+    )
+    .max(3, 'At most 3 photographs can be analysed per request.')
+    .optional()
+    .default([]),
+});
+
+type AITaskType = z.infer<typeof InferRequestSchema>['task'];
+
+// In-memory sliding-window rate limiter (per verified user + per client IP)
+class SlidingWindowRateLimiter {
+  private buckets = new Map<string, number[]>();
+
+  check(key: string, maxRequests: number, windowMs: number): { allowed: boolean; retryAfterSec: number } {
+    const now = Date.now();
+    const cutoff = now - windowMs;
+    const timestamps = (this.buckets.get(key) || []).filter((ts) => ts > cutoff);
+
+    if (timestamps.length >= maxRequests) {
+      const oldest = timestamps[0];
+      const retryAfterSec = Math.max(1, Math.ceil((oldest + windowMs - now) / 1000));
+      this.buckets.set(key, timestamps);
+      return { allowed: false, retryAfterSec };
+    }
+
+    timestamps.push(now);
+    this.buckets.set(key, timestamps);
+    if (this.buckets.size > 5000) {
+      // Prevent unbounded memory growth
+      for (const [k, v] of this.buckets.entries()) {
+        if (v.every((ts) => ts <= cutoff)) this.buckets.delete(k);
+      }
+    }
+    return { allowed: true, retryAfterSec: 0 };
+  }
+}
+
+const rateLimiter = new SlidingWindowRateLimiter();
+const WINDOW_MS = 15 * 60 * 1000; // 15 minutes
+const USER_LIMIT = 20;
+const IP_LIMIT = 40;
 
 const SYSTEM_SAFETY_INSTRUCTION = `You are FieldOps AI, a disciplined solar and electrical field service engineering assistant.
 Operational & Safety Rules:
@@ -48,7 +133,8 @@ const STRUCTURED_SCHEMA = {
   properties: {
     summary: {
       type: Type.STRING,
-      description: 'Concise engineering summary distinguishing recorded observations from preliminary assessment.',
+      description:
+        'Concise engineering summary distinguishing recorded observations from preliminary assessment.',
     },
     equipmentClassification: {
       type: Type.STRING,
@@ -93,7 +179,8 @@ const STRUCTURED_SCHEMA = {
     },
     photoFindings: {
       type: Type.STRING,
-      description: 'Visual observations from any attached inspection photographs, or empty string if no photos were supplied.',
+      description:
+        'Visual observations from any attached inspection photographs, or empty string if no photos were supplied.',
     },
   },
   required: [
@@ -134,11 +221,41 @@ function buildTaskPrompt(task: AITaskType, inspectionContext: string, hasPhotos:
   return `${taskDirectives[task]}${photoNote}\n\n--- TECHNICIAN FIELD RECORD ---\n${inspectionContext}`;
 }
 
+async function verifyBearerToken(req: Request): Promise<{ uid: string; emailVerified: boolean } | null> {
+  const authHeader = req.headers.authorization;
+  if (!authHeader || !authHeader.startsWith('Bearer ')) {
+    return null;
+  }
+  const token = authHeader.slice('Bearer '.length).trim();
+  if (!token || token.length > 8192) {
+    return null;
+  }
+  try {
+    // verifyIdToken without checkRevoked uses Google public keys (no IAM permissions needed)
+    const decoded = await adminAuth.verifyIdToken(token);
+    return {
+      uid: decoded.uid,
+      emailVerified: Boolean(decoded.email_verified),
+    };
+  } catch {
+    return null;
+  }
+}
+
 async function startServer() {
   const app = express();
-  app.use(express.json({ limit: '15mb' }));
+  const httpServer = http.createServer(app);
+  app.set('trust proxy', 1);
+  app.use(express.json({ limit: '10mb' }));
 
-  app.get('/api/health', (_req, res) => {
+  // Basic hardening headers for API responses
+  app.use('/api', (_req, res, next) => {
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Cache-Control', 'no-store');
+    next();
+  });
+
+  app.get('/api/health', (_req: Request, res: Response) => {
     const apiKeyPresent = Boolean(
       process.env.GEMINI_API_KEY && process.env.GEMINI_API_KEY !== 'MY_GEMINI_API_KEY'
     );
@@ -146,56 +263,58 @@ async function startServer() {
       status: 'ok',
       cloudModel: CLOUD_MODEL,
       cloudAvailable: apiKeyPresent,
+      authRequired: true,
+      firebaseProjectId: firebaseProjectId || null,
       timestamp: new Date().toISOString(),
     });
   });
 
-  app.post('/api/ai/infer', async (req, res) => {
+  app.post('/api/ai/infer', async (req: Request, res: Response) => {
     const started = performance.now();
+
+    // 1. IP-level rate limiting before token verification to prevent DoS
+    const clientIp = req.ip || req.socket.remoteAddress || 'unknown';
+    const ipCheck = rateLimiter.check(`ip:${clientIp}`, IP_LIMIT, WINDOW_MS);
+    if (!ipCheck.allowed) {
+      res.setHeader('Retry-After', String(ipCheck.retryAfterSec));
+      return res.status(429).json({
+        error: 'Too many cloud inference requests from this network. Please retry shortly.',
+      });
+    }
+
+    // 2. Verify Firebase ID Token (required for all cloud inference requests)
+    const verifiedUser = await verifyBearerToken(req);
+    if (!verifiedUser) {
+      return res.status(401).json({
+        error: 'Authentication required. Sign in with Google to run Cloud AI enrichment.',
+      });
+    }
+
+    // 3. Per-user rate limiting
+    const userCheck = rateLimiter.check(`uid:${verifiedUser.uid}`, USER_LIMIT, WINDOW_MS);
+    if (!userCheck.allowed) {
+      res.setHeader('Retry-After', String(userCheck.retryAfterSec));
+      return res.status(429).json({
+        error: 'Cloud AI rate limit reached for your account. Wait briefly or use On-Device AI.',
+      });
+    }
+
+    // 4. Strict Zod payload validation
+    const parsedBody = InferRequestSchema.safeParse(req.body);
+    if (!parsedBody.success) {
+      const firstIssue = parsedBody.error.issues[0]?.message || 'Invalid cloud inference payload.';
+      return res.status(400).json({ error: firstIssue });
+    }
+
+    const { task, inspectionContext, images } = parsedBody.data;
+
     try {
-      const { task, inspectionContext, images } = req.body as {
-        task?: AITaskType;
-        inspectionContext?: string;
-        images?: Array<{ mimeType: string; base64Data: string; caption?: string }>;
-      };
-
-      if (!inspectionContext || typeof inspectionContext !== 'string' || inspectionContext.trim().length < 5) {
-        return res.status(400).json({
-          error: 'Inspection observation text must contain at least 5 characters.',
-        });
-      }
-
-      const validTasks: AITaskType[] = [
-        'structure_notes',
-        'identify_missing',
-        'generate_checklist',
-        'cloud_analysis',
-        'maintenance_report',
-        'poc_workbench',
-      ];
-      const safeTask: AITaskType = task && validTasks.includes(task) ? task : 'cloud_analysis';
-      const safeImages = Array.isArray(images)
-        ? images
-            .filter(
-              (img) =>
-                img &&
-                typeof img.mimeType === 'string' &&
-                typeof img.base64Data === 'string' &&
-                img.base64Data.length > 0 &&
-                ['image/jpeg', 'image/png', 'image/webp'].includes(img.mimeType)
-            )
-            .slice(0, 3)
-        : [];
-
       const ai = getGenAIClient();
-      const promptText = buildTaskPrompt(
-        safeTask,
-        inspectionContext.slice(0, 8000),
-        safeImages.length > 0
-      );
+      const promptText = buildTaskPrompt(task, inspectionContext, images.length > 0);
 
-      const parts: Array<{ text: string } | { inlineData: { mimeType: string; data: string } }> = [];
-      for (const img of safeImages) {
+      const parts: Array<{ text: string } | { inlineData: { mimeType: string; data: string } }> =
+        [];
+      for (const img of images) {
         parts.push({
           inlineData: {
             mimeType: img.mimeType,
@@ -203,7 +322,7 @@ async function startServer() {
           },
         });
         if (img.caption) {
-          parts.push({ text: `[Photo caption: ${img.caption.slice(0, 200)}]` });
+          parts.push({ text: `[Photo caption: ${img.caption}]` });
         }
       }
       parts.push({ text: promptText });
@@ -216,14 +335,17 @@ async function startServer() {
           responseMimeType: 'application/json',
           responseSchema: STRUCTURED_SCHEMA,
           thinkingConfig: {
-            thinkingLevel: safeTask === 'cloud_analysis' ? ThinkingLevel.MEDIUM : ThinkingLevel.LOW,
+            thinkingLevel: task === 'cloud_analysis' ? ThinkingLevel.MEDIUM : ThinkingLevel.LOW,
           },
         },
       });
 
       const rawText = (response.text ?? '').trim();
       if (!rawText) {
-        throw new Error('Cloud Gemini model returned an empty response.');
+        return res.status(502).json({
+          error: 'Cloud AI service returned an empty response. Please retry.',
+          durationMs: Math.round(performance.now() - started),
+        });
       }
 
       const structured = JSON.parse(rawText);
@@ -238,10 +360,20 @@ async function startServer() {
       });
     } catch (err) {
       const durationMs = Math.round(performance.now() - started);
-      const message = err instanceof Error ? err.message : 'Cloud inference request failed.';
-      console.error('[Cloud AI Error]', message);
-      return res.status(500).json({
-        error: message,
+      const rawMessage = err instanceof Error ? err.message : 'Unknown error';
+      console.error('[Cloud AI Error]', { uid: verifiedUser.uid, message: rawMessage });
+
+      if (rawMessage === 'CLOUD_KEY_UNCONFIGURED') {
+        return res.status(503).json({
+          error: 'Cloud Gemini service is not configured on this server.',
+          durationMs,
+          timestamp: new Date().toISOString(),
+        });
+      }
+
+      // Sanitize upstream provider errors so internal stack traces / quotas / keys are never leaked
+      return res.status(502).json({
+        error: 'Cloud AI inference failed temporarily. Your local inspection record is unaffected.',
         durationMs,
         timestamp: new Date().toISOString(),
       });
@@ -251,7 +383,11 @@ async function startServer() {
   if (process.env.NODE_ENV !== 'production') {
     const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
-      server: { middlewareMode: true },
+      server: {
+        middlewareMode: true,
+        allowedHosts: true,
+        hmr: { server: httpServer },
+      },
       appType: 'spa',
     });
     app.use(vite.middlewares);
@@ -263,7 +399,7 @@ async function startServer() {
     });
   }
 
-  app.listen(PORT, '0.0.0.0', () => {
+  httpServer.listen(PORT, '0.0.0.0', () => {
     console.log(`FieldOps AI server listening on http://0.0.0.0:${PORT}`);
   });
 }

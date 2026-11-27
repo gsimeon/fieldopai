@@ -1,4 +1,5 @@
 import type { AITaskType, InspectionPhoto, StructuredAIOutput } from '../../types/fieldops';
+import { getAppCheckTokenSafe, getFirebaseIdTokenSafe } from '../firebase/client';
 import { validateAndNormalizeAIOutput } from './ai-schemas';
 
 export interface CloudHealthStatus {
@@ -22,7 +23,7 @@ export async function checkCloudAIHealth(): Promise<CloudHealthStatus> {
       cloudAvailable: Boolean(data.cloudAvailable),
       cloudModel: data.cloudModel || 'gemini-4-hydrogen',
       detail: data.cloudAvailable
-        ? `Cloud Gemini (${data.cloudModel || 'gemini-4-hydrogen'}) ready via server API.`
+        ? `Authenticated server Gemini (${data.cloudModel || 'gemini-4-hydrogen'}) ready as fallback.`
         : 'Server reachable, but GEMINI_API_KEY is not configured in Settings > Secrets.',
     };
   } catch (err) {
@@ -50,8 +51,8 @@ async function resolvePhotoToInlineData(
         caption: photo.caption,
       };
     }
-    // Local static asset URL (e.g., /src/assets/images/...)
-    const res = await fetch(photo.dataUrl);
+    const sourceUrl = photo.downloadUrl || photo.dataUrl;
+    const res = await fetch(sourceUrl);
     if (!res.ok) return null;
     const blob = await res.blob();
     const mimeType = blob.type || photo.mimeType || 'image/jpeg';
@@ -83,13 +84,29 @@ export async function runCloudGeminiInference(
 }> {
   const started = performance.now();
 
+  const idToken = await getFirebaseIdTokenSafe();
+  if (!idToken) {
+    throw new Error(
+      'Sign in with Google to run authenticated Cloud AI enrichment.'
+    );
+  }
+
+  const appCheckToken = await getAppCheckTokenSafe();
   const resolvedImages = (
     await Promise.all(photos.slice(0, 3).map((p) => resolvePhotoToInlineData(p)))
   ).filter((img): img is NonNullable<typeof img> => img !== null);
 
+  const headers: Record<string, string> = {
+    'Content-Type': 'application/json',
+    Authorization: `Bearer ${idToken}`,
+  };
+  if (appCheckToken) {
+    headers['X-Firebase-AppCheck'] = appCheckToken;
+  }
+
   const response = await fetch('/api/ai/infer', {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    headers,
     body: JSON.stringify({
       task,
       inspectionContext,
@@ -114,6 +131,6 @@ export async function runCloudGeminiInference(
   return {
     output,
     durationMs: payload.durationMs ?? Math.round(performance.now() - started),
-    modelLabel: `Cloud Gemini (${payload.model || 'gemini-4-hydrogen'})`,
+    modelLabel: `Server Gemini API (${payload.model || 'gemini-4-hydrogen'})`,
   };
 }

@@ -235,6 +235,27 @@ export function InspectionDetailView({
             <InspectionStatusLabel status={inspection.status} />
             <span className="text-slate-300">·</span>
             <SyncStateLabel state={inspection.syncState} />
+            {inspection.photos.length > 0 && (
+              <>
+                <span className="text-slate-300">·</span>
+                <span
+                  className={`text-xs font-medium ${
+                    inspection.photoSyncState === 'synced'
+                      ? 'text-emerald-700'
+                      : inspection.photoSyncState === 'failed'
+                        ? 'text-red-700'
+                        : 'text-amber-700'
+                  }`}
+                >
+                  Photos:{' '}
+                  {inspection.photoSyncState === 'synced'
+                    ? 'Uploaded to Storage'
+                    : inspection.photoSyncState === 'failed'
+                      ? 'Upload Retry Pending'
+                      : 'Local Only'}
+                </span>
+              </>
+            )}
           </div>
           <p className="text-sm text-slate-600 mt-1">
             {inspection.customerName} — {inspection.siteName}
@@ -392,8 +413,23 @@ export function InspectionDetailView({
                         className="w-full h-full object-cover"
                       />
                     </div>
-                    <figcaption className="p-2.5 text-xs text-slate-600 bg-white border-t border-slate-200">
-                      {photo.caption || 'Field photograph'}
+                    <figcaption className="p-2.5 text-xs text-slate-600 bg-white border-t border-slate-200 flex items-center justify-between gap-2">
+                      <span className="truncate">{photo.caption || 'Field photograph'}</span>
+                      <span
+                        className={`font-mono text-[10px] shrink-0 ${
+                          photo.uploadState === 'uploaded'
+                            ? 'text-emerald-700'
+                            : photo.uploadState === 'failed'
+                              ? 'text-red-700'
+                              : 'text-amber-700'
+                        }`}
+                      >
+                        {photo.uploadState === 'uploaded'
+                          ? 'Storage Synced'
+                          : photo.uploadState === 'failed'
+                            ? 'Retry Pending'
+                            : 'Local Only'}
+                      </span>
                     </figcaption>
                   </figure>
                 ))}
@@ -556,6 +592,10 @@ export function InspectionDetailView({
                           <span className="tabular-nums">{formatShortTimestamp(res.timestamp)}</span>
                           <span>·</span>
                           <span>{res.modelLabel}</span>
+                          <span>·</span>
+                          <span className="font-mono text-[11px] text-slate-400">
+                            {res.engine || 'FIREBASE_AI_LOGIC'}
+                          </span>
                         </div>
                       </div>
                       <PriorityLabel priority={res.output.priorityAssessment} />

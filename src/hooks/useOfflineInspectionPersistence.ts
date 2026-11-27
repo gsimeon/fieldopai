@@ -10,13 +10,14 @@ import {
   localStore,
   setMetaValue,
 } from '../services/storage/indexeddb';
+import { computePhotoSyncState } from '../services/storage/photo-storage';
 import {
   processOfflineSyncQueue,
   queueEntityForSync,
   type SyncRunSummary,
 } from '../services/sync/sync-engine';
 
-const ACTIVE_DRAFT_KEY = 'active_inspection_draft_v1';
+const ACTIVE_DRAFT_KEY = 'active_inspection_draft_v2';
 
 export interface InspectionFormDraft {
   customerName: string;
@@ -51,20 +52,18 @@ export interface PersistInspectionResult {
 interface UseOfflineInspectionPersistenceOptions {
   effectiveOnline: boolean;
   isAuthenticated: boolean;
+  orgId: string;
+  accountScope: string;
   syncQueue: SyncQueueItem[];
   onStoresUpdated: () => Promise<void>;
   onAutoSyncComplete?: (summary: SyncRunSummary) => void;
 }
 
-/**
- * Persists inspection records to IndexedDB immediately (offline-first),
- * queues them in IndexedDB for future Firestore synchronization when offline
- * or unauthenticated, and automatically flushes queued inspections when
- * connectivity and authentication are restored.
- */
 export function useOfflineInspectionPersistence({
   effectiveOnline,
   isAuthenticated,
+  orgId,
+  accountScope,
   syncQueue,
   onStoresUpdated,
   onAutoSyncComplete,
@@ -80,12 +79,14 @@ export function useOfflineInspectionPersistence({
 
   const flushQueuedInspections = useCallback(async (): Promise<SyncRunSummary> => {
     if (flushingRef.current) {
-      return { syncedCount: 0, failedCount: 0 };
+      return { syncedCount: 0, failedCount: 0, photosUploaded: 0, photosFailed: 0 };
     }
     if (!effectiveOnline || !isAuthenticated) {
       return {
         syncedCount: 0,
         failedCount: 0,
+        photosUploaded: 0,
+        photosFailed: 0,
         skippedReason: !effectiveOnline
           ? 'Device is offline; inspections remain queued in IndexedDB.'
           : 'Sign in with Google to synchronise queued inspections to Firestore.',
@@ -95,14 +96,14 @@ export function useOfflineInspectionPersistence({
     flushingRef.current = true;
     setIsFlushingQueue(true);
     try {
-      const summary = await processOfflineSyncQueue(true);
+      const summary = await processOfflineSyncQueue(true, orgId);
       await onStoresUpdated();
       return summary;
     } finally {
       flushingRef.current = false;
       setIsFlushingQueue(false);
     }
-  }, [effectiveOnline, isAuthenticated, onStoresUpdated]);
+  }, [effectiveOnline, isAuthenticated, onStoresUpdated, orgId]);
 
   const persistInspectionRecord = useCallback(
     async (
@@ -112,23 +113,30 @@ export function useOfflineInspectionPersistence({
       const shouldQueue = options.queueSync !== false;
       const timestamp = new Date().toISOString();
 
-      // Step 1: Always commit to IndexedDB first so data survives browser restarts/offline mode
       const localRecord: InspectionRecord = {
         ...record,
+        orgId: record.orgId || orgId,
+        accountScope: record.accountScope || accountScope,
+        photoSyncState: computePhotoSyncState(record.photos),
+        version: Math.max(1, (record.version || 0) + 1),
         syncState: shouldQueue ? 'pending_sync' : record.syncState,
         updatedAt: timestamp,
       };
       await localStore.saveInspection(localRecord);
       setLastPersistedAt(timestamp);
 
-      // Step 2: Enqueue in IndexedDB sync queue with deterministic ID (prevents duplicates)
       if (shouldQueue) {
-        await queueEntityForSync('inspection', localRecord.id, localRecord.reference);
+        await queueEntityForSync(
+          'inspection',
+          localRecord.id,
+          localRecord.reference,
+          localRecord.orgId,
+          localRecord.accountScope
+        );
       }
 
       await onStoresUpdated();
 
-      // Step 3: If offline or unauthenticated, keep queued locally in IndexedDB
       const canSyncNow =
         shouldQueue &&
         effectiveOnline &&
@@ -143,7 +151,6 @@ export function useOfflineInspectionPersistence({
         };
       }
 
-      // Step 4: Online & authenticated — attempt immediate Firestore synchronization
       try {
         const summary = await flushQueuedInspections();
         return {
@@ -164,10 +171,9 @@ export function useOfflineInspectionPersistence({
         };
       }
     },
-    [effectiveOnline, flushQueuedInspections, isAuthenticated, onStoresUpdated]
+    [accountScope, effectiveOnline, flushQueuedInspections, isAuthenticated, onStoresUpdated, orgId]
   );
 
-  // Automatic flush when transitioning offline -> online while queued records exist
   useEffect(() => {
     const transitionedOnline = !prevOnlineRef.current && effectiveOnline;
     prevOnlineRef.current = effectiveOnline;
@@ -201,10 +207,6 @@ export function useOfflineInspectionPersistence({
   };
 }
 
-/**
- * Automatically persists an in-progress inspection form draft (including
- * photos) in IndexedDB so work in progress survives browser restarts offline.
- */
 export function useOfflineInspectionDraft() {
   const [restoredDraft, setRestoredDraft] = useState<InspectionFormDraft | null>(null);
   const [draftLoaded, setDraftLoaded] = useState(false);
@@ -215,7 +217,10 @@ export function useOfflineInspectionDraft() {
     getMetaValue<InspectionFormDraft | null>(ACTIVE_DRAFT_KEY)
       .then((draft) => {
         if (!mounted) return;
-        if (draft && (draft.customerName || draft.siteName || draft.problemDescription || draft.photos?.length)) {
+        if (
+          draft &&
+          (draft.customerName || draft.siteName || draft.problemDescription || draft.photos?.length)
+        ) {
           setRestoredDraft(draft);
           setLastDraftSavedAt(draft.savedAt || null);
         }

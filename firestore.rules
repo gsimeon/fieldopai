@@ -33,53 +33,83 @@ service cloud.firestore {
       return isVerified() && request.auth.uid == uid;
     }
 
-    function isBootstrappedAdmin() {
-      return isVerified() && request.auth.token.email == 'gsimeon2k@gmail.com';
+    // Organisation-Scoped Membership Primitives (Zero Cross-Organisation Access)
+    function memberDocPath(orgId, uid) {
+      return /databases/$(database)/documents/organisations/$(orgId)/members/$(uid);
     }
 
-    function isSupervisor() {
-      return isBootstrappedAdmin() || (
-        isVerified() &&
-        exists(/databases/$(database)/documents/users/$(request.auth.uid)) &&
-        get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == 'supervisor'
-      );
+    function isOrgMember(orgId) {
+      return isVerified()
+        && isValidId(orgId)
+        && exists(memberDocPath(orgId, request.auth.uid));
+    }
+
+    function isOrgSupervisor(orgId) {
+      return isOrgMember(orgId)
+        && get(memberDocPath(orgId, request.auth.uid)).data.role == 'supervisor';
     }
 
     // Validation Blueprint: UserProfile
     function isValidUserProfile(data) {
-      return data.keys().hasAll(['uid', 'displayName', 'email', 'orgName', 'role', 'createdAt', 'updatedAt'])
-        && data.keys().hasOnly(['uid', 'displayName', 'email', 'orgName', 'role', 'createdAt', 'updatedAt'])
+      return data.keys().hasAll(['uid', 'displayName', 'email', 'defaultOrgId', 'orgName', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'displayName', 'email', 'defaultOrgId', 'orgName', 'createdAt', 'updatedAt'])
         && isValidId(data.uid)
         && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 120
         && data.email is string && data.email.size() >= 3 && data.email.size() <= 200
+        && isValidId(data.defaultOrgId)
         && data.orgName is string && data.orgName.size() >= 1 && data.orgName.size() <= 120
-        && data.role in ['technician', 'supervisor']
         && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    // Validation Blueprint: Organisation
+    function isValidOrganisation(data) {
+      return data.keys().hasAll(['id', 'name', 'createdByUid', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'name', 'createdByUid', 'createdAt', 'updatedAt'])
+        && isValidId(data.id)
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 120
+        && isValidId(data.createdByUid)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    // Validation Blueprint: OrganisationMember
+    function isValidOrganisationMember(data) {
+      return data.keys().hasAll(['uid', 'orgId', 'displayName', 'role', 'joinedAt', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'orgId', 'displayName', 'role', 'joinedAt', 'updatedAt'])
+        && isValidId(data.uid)
+        && isValidId(data.orgId)
+        && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 120
+        && data.role in ['technician', 'supervisor']
+        && data.joinedAt is timestamp
         && data.updatedAt is timestamp;
     }
 
     // Validation Blueprint: Inspection
     function isValidInspection(data) {
       return data.keys().hasAll([
-          'id', 'reference', 'ownerId', 'orgName', 'customerName', 'siteName',
+          'id', 'reference', 'orgId', 'ownerId', 'orgName', 'customerName', 'siteName',
           'siteLocation', 'inspectionDate', 'assignedTechnician', 'equipmentCategory',
           'manufacturer', 'model', 'serialNumber', 'installationDate',
           'problemDescription', 'dateFirstObserved', 'operatingConditions',
           'errorCodes', 'observedSymptoms', 'measurements', 'actionsPerformed',
-          'additionalNotes', 'photoCount', 'photoCaptions', 'status',
+          'additionalNotes', 'photoCount', 'photoCaptions', 'photoStoragePaths',
+          'photoDownloadUrls', 'photoSyncState', 'status', 'version',
           'aiSummary', 'lastInferenceSource', 'createdAt', 'updatedAt'
         ])
         && data.keys().hasOnly([
-          'id', 'reference', 'ownerId', 'orgName', 'customerName', 'siteName',
+          'id', 'reference', 'orgId', 'ownerId', 'orgName', 'customerName', 'siteName',
           'siteLocation', 'inspectionDate', 'assignedTechnician', 'equipmentCategory',
           'manufacturer', 'model', 'serialNumber', 'installationDate',
           'problemDescription', 'dateFirstObserved', 'operatingConditions',
           'errorCodes', 'observedSymptoms', 'measurements', 'actionsPerformed',
-          'additionalNotes', 'photoCount', 'photoCaptions', 'status',
+          'additionalNotes', 'photoCount', 'photoCaptions', 'photoStoragePaths',
+          'photoDownloadUrls', 'photoSyncState', 'status', 'version',
           'aiSummary', 'lastInferenceSource', 'createdAt', 'updatedAt'
         ])
         && isValidId(data.id)
         && data.reference is string && data.reference.size() >= 3 && data.reference.size() <= 32
+        && isValidId(data.orgId)
         && isValidId(data.ownerId)
         && data.orgName is string && data.orgName.size() <= 120
         && data.customerName is string && data.customerName.size() >= 1 && data.customerName.size() <= 120
@@ -103,7 +133,13 @@ service cloud.firestore {
         && data.photoCount is int && data.photoCount >= 0 && data.photoCount <= 20
         && data.photoCaptions is list && data.photoCaptions.size() <= 20
         && (data.photoCaptions.size() == 0 || data.photoCaptions[0] is string)
+        && data.photoStoragePaths is list && data.photoStoragePaths.size() <= 20
+        && (data.photoStoragePaths.size() == 0 || data.photoStoragePaths[0] is string)
+        && data.photoDownloadUrls is list && data.photoDownloadUrls.size() <= 20
+        && (data.photoDownloadUrls.size() == 0 || data.photoDownloadUrls[0] is string)
+        && data.photoSyncState in ['none', 'pending', 'synced', 'failed']
         && data.status in ['draft', 'submitted', 'under_review', 'approved']
+        && data.version is int && data.version >= 1 && data.version <= 100000
         && data.aiSummary is string && data.aiSummary.size() <= 4000
         && data.lastInferenceSource in ['NONE', 'ON_DEVICE', 'IN_CLOUD', 'FORCED_ON_DEVICE', 'FORCED_IN_CLOUD']
         && data.createdAt is timestamp
@@ -113,20 +149,21 @@ service cloud.firestore {
     // Validation Blueprint: WorkOrder
     function isValidWorkOrder(data) {
       return data.keys().hasAll([
-          'id', 'reference', 'inspectionId', 'ownerId', 'orgName',
+          'id', 'reference', 'inspectionId', 'orgId', 'ownerId', 'orgName',
           'equipmentSummary', 'reportedFault', 'assignedTechnician',
           'priority', 'status', 'recommendedSteps', 'requiredParts',
-          'supervisorNote', 'reviewedBy', 'createdAt', 'updatedAt'
+          'supervisorNote', 'reviewedBy', 'version', 'createdAt', 'updatedAt'
         ])
         && data.keys().hasOnly([
-          'id', 'reference', 'inspectionId', 'ownerId', 'orgName',
+          'id', 'reference', 'inspectionId', 'orgId', 'ownerId', 'orgName',
           'equipmentSummary', 'reportedFault', 'assignedTechnician',
           'priority', 'status', 'recommendedSteps', 'requiredParts',
-          'supervisorNote', 'reviewedBy', 'createdAt', 'updatedAt'
+          'supervisorNote', 'reviewedBy', 'version', 'createdAt', 'updatedAt'
         ])
         && isValidId(data.id)
         && data.reference is string && data.reference.size() >= 3 && data.reference.size() <= 32
         && isValidId(data.inspectionId)
+        && isValidId(data.orgId)
         && isValidId(data.ownerId)
         && data.orgName is string && data.orgName.size() <= 120
         && data.equipmentSummary is string && data.equipmentSummary.size() >= 1 && data.equipmentSummary.size() <= 200
@@ -138,6 +175,7 @@ service cloud.firestore {
         && data.requiredParts is string && data.requiredParts.size() <= 1000
         && data.supervisorNote is string && data.supervisorNote.size() <= 1000
         && data.reviewedBy is string && data.reviewedBy.size() <= 120
+        && data.version is int && data.version >= 1 && data.version <= 100000
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
     }
@@ -145,16 +183,17 @@ service cloud.firestore {
     // Validation Blueprint: EquipmentItem
     function isValidEquipment(data) {
       return data.keys().hasAll([
-          'id', 'ownerId', 'orgName', 'category', 'manufacturer', 'model',
+          'id', 'orgId', 'ownerId', 'orgName', 'category', 'manufacturer', 'model',
           'serialNumber', 'siteName', 'siteLocation', 'customerName',
-          'installationDate', 'status', 'createdAt', 'updatedAt'
+          'installationDate', 'status', 'version', 'createdAt', 'updatedAt'
         ])
         && data.keys().hasOnly([
-          'id', 'ownerId', 'orgName', 'category', 'manufacturer', 'model',
+          'id', 'orgId', 'ownerId', 'orgName', 'category', 'manufacturer', 'model',
           'serialNumber', 'siteName', 'siteLocation', 'customerName',
-          'installationDate', 'status', 'createdAt', 'updatedAt'
+          'installationDate', 'status', 'version', 'createdAt', 'updatedAt'
         ])
         && isValidId(data.id)
+        && isValidId(data.orgId)
         && isValidId(data.ownerId)
         && data.orgName is string && data.orgName.size() <= 120
         && data.category in ['Inverter', 'Battery Bank', 'PV Array', 'Charge Controller', 'Distribution Board', 'Other']
@@ -166,6 +205,7 @@ service cloud.firestore {
         && data.customerName is string && data.customerName.size() <= 120
         && data.installationDate is string && data.installationDate.size() <= 32
         && data.status in ['Operational', 'Needs Inspection', 'Fault Reported', 'Decommissioned']
+        && data.version is int && data.version >= 1 && data.version <= 100000
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
     }
@@ -173,194 +213,265 @@ service cloud.firestore {
     // Validation Blueprint: InferenceLog
     function isValidInferenceLog(data) {
       return data.keys().hasAll([
-          'id', 'ownerId', 'inspectionId', 'task', 'configuredMode',
-          'actualSource', 'status', 'durationMs', 'errorMessage', 'createdAt'
+          'id', 'orgId', 'ownerId', 'inspectionId', 'task', 'configuredMode',
+          'actualSource', 'engine', 'status', 'durationMs', 'errorMessage', 'createdAt'
         ])
         && data.keys().hasOnly([
-          'id', 'ownerId', 'inspectionId', 'task', 'configuredMode',
-          'actualSource', 'status', 'durationMs', 'errorMessage', 'createdAt'
+          'id', 'orgId', 'ownerId', 'inspectionId', 'task', 'configuredMode',
+          'actualSource', 'engine', 'status', 'durationMs', 'errorMessage', 'createdAt'
         ])
         && isValidId(data.id)
+        && isValidId(data.orgId)
         && isValidId(data.ownerId)
         && data.inspectionId is string && data.inspectionId.size() <= 64
         && data.task is string && data.task.size() >= 1 && data.task.size() <= 120
         && data.configuredMode in ['ONLY_ON_DEVICE', 'PREFER_ON_DEVICE', 'ONLY_IN_CLOUD']
         && data.actualSource in ['ON_DEVICE', 'IN_CLOUD', 'FORCED_ON_DEVICE', 'FORCED_IN_CLOUD', 'FAILED']
+        && data.engine in ['FIREBASE_AI_LOGIC', 'CHROME_PROMPT_API', 'SERVER_GEMINI_API']
         && data.status in ['completed', 'failed']
         && data.durationMs is number && data.durationMs >= 0 && data.durationMs <= 600000
         && data.errorMessage is string && data.errorMessage.size() <= 500
         && data.createdAt is timestamp;
     }
 
-    // Collection: users (PII isolated to owner or bootstrapped admin)
+    // Collection: users (Strictly PII-isolated to owner)
     match /users/{userId} {
-      allow get: if isVerified() && isValidId(userId) && (isOwner(userId) || isBootstrappedAdmin());
-      allow list: if isBootstrappedAdmin();
-      allow create: if isVerified()
-        && isValidId(userId)
+      allow get: if isValidId(userId) && isOwner(userId);
+      allow list: if false;
+      allow create: if isValidId(userId)
+        && isOwner(userId)
         && isValidUserProfile(incoming())
         && incoming().uid == request.auth.uid
-        && userId == request.auth.uid
         && incoming().createdAt == request.time
-        && incoming().updatedAt == request.time
-        && (incoming().role == 'technician' || isBootstrappedAdmin());
-      allow update: if isVerified()
-        && isValidId(userId)
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(userId)
+        && isOwner(userId)
         && isValidUserProfile(incoming())
         && incoming().uid == existing().uid
+        && incoming().email == existing().email
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
-        && (
-          isBootstrappedAdmin() ||
-          (
-            isOwner(userId) &&
-            incoming().role == existing().role &&
-            incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'orgName', 'updatedAt'])
-          )
-        );
-      allow delete: if isBootstrappedAdmin() && isValidId(userId);
+        && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'defaultOrgId', 'orgName', 'updatedAt']);
+      allow delete: if false;
     }
 
-    // Collection: inspections
-    match /inspections/{inspectionId} {
-      allow get: if isVerified() && isValidId(inspectionId) && (existing().ownerId == request.auth.uid || isSupervisor());
-      allow list: if isVerified() && (resource.data.ownerId == request.auth.uid || isBootstrappedAdmin());
+    // Collection: organisations (Multi-tenant boundary)
+    match /organisations/{orgId} {
+      allow get: if isOrgMember(orgId);
+      allow list: if isVerified() && resource.data.createdByUid == request.auth.uid;
       allow create: if isVerified()
-        && isValidId(inspectionId)
-        && isValidInspection(incoming())
-        && incoming().id == inspectionId
-        && incoming().ownerId == request.auth.uid
-        && incoming().status in ['draft', 'submitted']
+        && isValidId(orgId)
+        && isValidOrganisation(incoming())
+        && incoming().id == orgId
+        && incoming().createdByUid == request.auth.uid
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time;
-      allow update: if isVerified()
-        && isValidId(inspectionId)
-        && isValidInspection(incoming())
+      allow update: if isOrgSupervisor(orgId)
+        && isValidOrganisation(incoming())
         && incoming().id == existing().id
-        && incoming().ownerId == existing().ownerId
+        && incoming().createdByUid == existing().createdByUid
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
-        && (
-          isBootstrappedAdmin() ||
-          (
-            existing().ownerId == request.auth.uid &&
-            existing().status != 'approved' &&
-            incoming().status in ['draft', 'submitted'] &&
-            incoming().diff(existing()).affectedKeys().hasOnly([
-              'customerName', 'siteName', 'siteLocation', 'inspectionDate',
-              'assignedTechnician', 'equipmentCategory', 'manufacturer', 'model',
-              'serialNumber', 'installationDate', 'problemDescription',
-              'dateFirstObserved', 'operatingConditions', 'errorCodes',
-              'observedSymptoms', 'measurements', 'actionsPerformed',
-              'additionalNotes', 'photoCount', 'photoCaptions', 'status',
-              'aiSummary', 'lastInferenceSource', 'updatedAt'
-            ])
-          ) ||
-          (
-            isSupervisor() &&
-            existing().status != 'approved' &&
-            incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])
-          )
-        );
-      allow delete: if isVerified() && isValidId(inspectionId) && (
-        isBootstrappedAdmin() ||
-        (existing().ownerId == request.auth.uid && existing().status == 'draft')
-      );
-    }
+        && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'updatedAt']);
+      allow delete: if false;
 
-    // Collection: work_orders
-    match /work_orders/{workOrderId} {
-      allow get: if isVerified() && isValidId(workOrderId) && (existing().ownerId == request.auth.uid || isSupervisor());
-      allow list: if isVerified() && (resource.data.ownerId == request.auth.uid || isBootstrappedAdmin());
-      allow create: if isVerified()
-        && isValidId(workOrderId)
-        && isValidWorkOrder(incoming())
-        && incoming().id == workOrderId
-        && incoming().ownerId == request.auth.uid
-        && incoming().status in ['Draft', 'Submitted']
-        && incoming().supervisorNote == ''
-        && incoming().reviewedBy == ''
-        && incoming().createdAt == request.time
-        && incoming().updatedAt == request.time;
-      allow update: if isVerified()
-        && isValidId(workOrderId)
-        && isValidWorkOrder(incoming())
-        && incoming().id == existing().id
-        && incoming().ownerId == existing().ownerId
-        && incoming().inspectionId == existing().inspectionId
-        && incoming().createdAt == existing().createdAt
-        && incoming().updatedAt == request.time
-        && (
-          isBootstrappedAdmin() ||
-          (
-            existing().ownerId == request.auth.uid &&
-            existing().status != 'Closed' &&
-            incoming().status in ['Draft', 'Submitted', 'In Progress'] &&
-            incoming().supervisorNote == existing().supervisorNote &&
-            incoming().reviewedBy == existing().reviewedBy &&
-            incoming().diff(existing()).affectedKeys().hasOnly([
-              'equipmentSummary', 'reportedFault', 'assignedTechnician',
-              'priority', 'status', 'recommendedSteps', 'requiredParts', 'updatedAt'
-            ])
-          ) ||
-          (
-            isSupervisor() &&
-            existing().status != 'Closed' &&
-            incoming().diff(existing()).affectedKeys().hasOnly([
-              'status', 'priority', 'supervisorNote', 'reviewedBy', 'updatedAt'
-            ])
-          )
-        );
-      allow delete: if isVerified() && isValidId(workOrderId) && (
-        isBootstrappedAdmin() ||
-        (existing().ownerId == request.auth.uid && existing().status == 'Draft')
-      );
-    }
+      // Subcollection: members (Authoritative org-scoped RBAC)
+      match /members/{userId} {
+        allow get: if isVerified()
+          && isValidId(orgId)
+          && isValidId(userId)
+          && (userId == request.auth.uid || isOrgSupervisor(orgId));
+        allow list: if isOrgSupervisor(orgId);
+        allow create: if isVerified()
+          && isValidId(orgId)
+          && isValidId(userId)
+          && isValidOrganisationMember(incoming())
+          && incoming().uid == userId
+          && incoming().orgId == orgId
+          && incoming().joinedAt == request.time
+          && incoming().updatedAt == request.time
+          && (
+            // Atomic bootstrap: creator of a new organisation becomes its supervisor
+            (
+              userId == request.auth.uid
+              && incoming().role == 'supervisor'
+              && getAfter(/databases/$(database)/documents/organisations/$(orgId)).data.createdByUid == request.auth.uid
+            )
+            || isOrgSupervisor(orgId)
+          );
+        allow update: if isOrgSupervisor(orgId)
+          && isValidId(userId)
+          && isValidOrganisationMember(incoming())
+          && incoming().uid == existing().uid
+          && incoming().orgId == existing().orgId
+          && incoming().joinedAt == existing().joinedAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'role', 'updatedAt']);
+        allow delete: if isOrgSupervisor(orgId) && isValidId(userId) && userId != request.auth.uid;
+      }
 
-    // Collection: equipment
-    match /equipment/{equipmentId} {
-      allow get: if isVerified() && isValidId(equipmentId) && (existing().ownerId == request.auth.uid || isSupervisor());
-      allow list: if isVerified() && (resource.data.ownerId == request.auth.uid || isBootstrappedAdmin());
-      allow create: if isVerified()
-        && isValidId(equipmentId)
-        && isValidEquipment(incoming())
-        && incoming().id == equipmentId
-        && incoming().ownerId == request.auth.uid
-        && incoming().createdAt == request.time
-        && incoming().updatedAt == request.time;
-      allow update: if isVerified()
-        && isValidId(equipmentId)
-        && isValidEquipment(incoming())
-        && incoming().id == existing().id
-        && incoming().ownerId == existing().ownerId
-        && incoming().createdAt == existing().createdAt
-        && incoming().updatedAt == request.time
-        && (
-          isBootstrappedAdmin() ||
-          (
-            existing().ownerId == request.auth.uid &&
-            incoming().diff(existing()).affectedKeys().hasOnly([
-              'category', 'manufacturer', 'model', 'serialNumber',
-              'siteName', 'siteLocation', 'customerName',
-              'installationDate', 'status', 'updatedAt'
-            ])
-          )
-        );
-      allow delete: if isVerified() && isValidId(equipmentId) && (existing().ownerId == request.auth.uid || isBootstrappedAdmin());
-    }
+      // Subcollection: inspections
+      match /inspections/{inspectionId} {
+        allow get: if isOrgMember(orgId)
+          && isValidId(inspectionId)
+          && (existing().ownerId == request.auth.uid || isOrgSupervisor(orgId));
+        allow list: if isOrgMember(orgId)
+          && resource.data.orgId == orgId
+          && (resource.data.ownerId == request.auth.uid || isOrgSupervisor(orgId));
+        allow create: if isOrgMember(orgId)
+          && isValidId(inspectionId)
+          && isValidInspection(incoming())
+          && incoming().id == inspectionId
+          && incoming().orgId == orgId
+          && incoming().ownerId == request.auth.uid
+          && incoming().status in ['draft', 'submitted']
+          && incoming().version == 1
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time;
+        allow update: if isOrgMember(orgId)
+          && isValidId(inspectionId)
+          && isValidInspection(incoming())
+          && incoming().id == existing().id
+          && incoming().orgId == existing().orgId
+          && incoming().ownerId == existing().ownerId
+          && incoming().createdAt == existing().createdAt
+          && incoming().version >= existing().version
+          && incoming().updatedAt == request.time
+          && (
+            (
+              existing().ownerId == request.auth.uid
+              && existing().status != 'approved'
+              && incoming().status in ['draft', 'submitted']
+              && incoming().diff(existing()).affectedKeys().hasOnly([
+                'customerName', 'siteName', 'siteLocation', 'inspectionDate',
+                'assignedTechnician', 'equipmentCategory', 'manufacturer', 'model',
+                'serialNumber', 'installationDate', 'problemDescription',
+                'dateFirstObserved', 'operatingConditions', 'errorCodes',
+                'observedSymptoms', 'measurements', 'actionsPerformed',
+                'additionalNotes', 'photoCount', 'photoCaptions', 'photoStoragePaths',
+                'photoDownloadUrls', 'photoSyncState', 'status', 'version',
+                'aiSummary', 'lastInferenceSource', 'updatedAt'
+              ])
+            ) || (
+              isOrgSupervisor(orgId)
+              && existing().status != 'approved'
+              && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'version', 'updatedAt'])
+            )
+          );
+        allow delete: if isOrgMember(orgId)
+          && isValidId(inspectionId)
+          && existing().ownerId == request.auth.uid
+          && existing().status == 'draft';
+      }
 
-    // Collection: inference_logs (Append-only audit trail)
-    match /inference_logs/{logId} {
-      allow get: if isVerified() && isValidId(logId) && (existing().ownerId == request.auth.uid || isSupervisor());
-      allow list: if isVerified() && (resource.data.ownerId == request.auth.uid || isBootstrappedAdmin());
-      allow create: if isVerified()
-        && isValidId(logId)
-        && isValidInferenceLog(incoming())
-        && incoming().id == logId
-        && incoming().ownerId == request.auth.uid
-        && incoming().createdAt == request.time;
-      allow update: if false;
-      allow delete: if isBootstrappedAdmin() && isValidId(logId);
+      // Subcollection: workOrders
+      match /workOrders/{workOrderId} {
+        allow get: if isOrgMember(orgId)
+          && isValidId(workOrderId)
+          && (existing().ownerId == request.auth.uid || isOrgSupervisor(orgId));
+        allow list: if isOrgMember(orgId)
+          && resource.data.orgId == orgId
+          && (resource.data.ownerId == request.auth.uid || isOrgSupervisor(orgId));
+        allow create: if isOrgMember(orgId)
+          && isValidId(workOrderId)
+          && isValidWorkOrder(incoming())
+          && incoming().id == workOrderId
+          && incoming().orgId == orgId
+          && incoming().ownerId == request.auth.uid
+          && incoming().status in ['Draft', 'Submitted']
+          && incoming().supervisorNote == ''
+          && incoming().reviewedBy == ''
+          && incoming().version == 1
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time;
+        allow update: if isOrgMember(orgId)
+          && isValidId(workOrderId)
+          && isValidWorkOrder(incoming())
+          && incoming().id == existing().id
+          && incoming().orgId == existing().orgId
+          && incoming().ownerId == existing().ownerId
+          && incoming().inspectionId == existing().inspectionId
+          && incoming().createdAt == existing().createdAt
+          && incoming().version >= existing().version
+          && incoming().updatedAt == request.time
+          && (
+            (
+              existing().ownerId == request.auth.uid
+              && existing().status != 'Closed'
+              && incoming().status in ['Draft', 'Submitted', 'In Progress']
+              && incoming().supervisorNote == existing().supervisorNote
+              && incoming().reviewedBy == existing().reviewedBy
+              && incoming().diff(existing()).affectedKeys().hasOnly([
+                'equipmentSummary', 'reportedFault', 'assignedTechnician',
+                'priority', 'status', 'recommendedSteps', 'requiredParts',
+                'version', 'updatedAt'
+              ])
+            ) || (
+              isOrgSupervisor(orgId)
+              && existing().status != 'Closed'
+              && incoming().diff(existing()).affectedKeys().hasOnly([
+                'status', 'priority', 'supervisorNote', 'reviewedBy',
+                'version', 'updatedAt'
+              ])
+            )
+          );
+        allow delete: if isOrgMember(orgId)
+          && isValidId(workOrderId)
+          && existing().ownerId == request.auth.uid
+          && existing().status == 'Draft';
+      }
+
+      // Subcollection: equipment
+      match /equipment/{equipmentId} {
+        allow get: if isOrgMember(orgId) && isValidId(equipmentId);
+        allow list: if isOrgMember(orgId) && resource.data.orgId == orgId;
+        allow create: if isOrgMember(orgId)
+          && isValidId(equipmentId)
+          && isValidEquipment(incoming())
+          && incoming().id == equipmentId
+          && incoming().orgId == orgId
+          && incoming().ownerId == request.auth.uid
+          && incoming().version == 1
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time;
+        allow update: if isOrgMember(orgId)
+          && isValidId(equipmentId)
+          && isValidEquipment(incoming())
+          && incoming().id == existing().id
+          && incoming().orgId == existing().orgId
+          && incoming().ownerId == existing().ownerId
+          && incoming().createdAt == existing().createdAt
+          && incoming().version >= existing().version
+          && incoming().updatedAt == request.time
+          && (existing().ownerId == request.auth.uid || isOrgSupervisor(orgId))
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'category', 'manufacturer', 'model', 'serialNumber',
+            'siteName', 'siteLocation', 'customerName',
+            'installationDate', 'status', 'version', 'updatedAt'
+          ]);
+        allow delete: if isOrgMember(orgId)
+          && isValidId(equipmentId)
+          && (existing().ownerId == request.auth.uid || isOrgSupervisor(orgId));
+      }
+
+      // Subcollection: inferenceLogs (Append-only audit trail)
+      match /inferenceLogs/{logId} {
+        allow get: if isOrgMember(orgId)
+          && isValidId(logId)
+          && (existing().ownerId == request.auth.uid || isOrgSupervisor(orgId));
+        allow list: if isOrgMember(orgId)
+          && resource.data.orgId == orgId
+          && (resource.data.ownerId == request.auth.uid || isOrgSupervisor(orgId));
+        allow create: if isOrgMember(orgId)
+          && isValidId(logId)
+          && isValidInferenceLog(incoming())
+          && incoming().id == logId
+          && incoming().orgId == orgId
+          && incoming().ownerId == request.auth.uid
+          && incoming().createdAt == request.time;
+        allow update: if false;
+        allow delete: if false;
+      }
     }
   }
 }

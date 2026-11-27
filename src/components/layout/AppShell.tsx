@@ -19,6 +19,7 @@ import {
 } from 'lucide-react';
 import { useFieldOps } from '../../context/FieldOpsContext';
 import { ConnectionIndicator } from '../status/ConnectionIndicator';
+import { PWAInstallButton } from '../common/PWAInstallButton';
 
 export type NavSection =
   | 'dashboard'
@@ -62,6 +63,8 @@ export function AppShell({
     user,
     readiness,
     syncQueue,
+    claimableGuestCount,
+    claimGuestOfflineRecords,
     lastSyncedAt,
     isSyncing,
     triggerSyncNow,
@@ -174,6 +177,8 @@ export function AppShell({
               </span>
             </div>
           </div>
+
+          <PWAInstallButton />
 
           {user.isAuthenticated ? (
             <button
@@ -329,6 +334,24 @@ export function AppShell({
                 </button>
               )}
             </div>
+          </div>
+        )}
+
+        {/* Explicit Opt-In Guest Offline Record Claim Bar (Shared-Device Safety) */}
+        {user.isAuthenticated && claimableGuestCount > 0 && (
+          <div className="no-print bg-teal-50/80 border-b border-teal-200 px-6 py-2 flex flex-wrap items-center justify-between gap-3 text-xs text-teal-900">
+            <span>
+              <strong className="font-mono tabular-nums">{claimableGuestCount}</strong> offline guest
+              inspection{claimableGuestCount === 1 ? '' : 's'} exist on this device (kept isolated
+              from your account until claimed).
+            </span>
+            <button
+              type="button"
+              onClick={() => claimGuestOfflineRecords()}
+              className="font-semibold text-[#0F766E] hover:text-teal-900 underline whitespace-nowrap"
+            >
+              Import Guest Records into {user.orgName}
+            </button>
           </div>
         )}
 
