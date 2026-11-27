@@ -1,0 +1,369 @@
+import React from 'react';
+import {
+  Activity,
+  ClipboardCheck,
+  Cpu,
+  FileText,
+  HardDrive,
+  LayoutDashboard,
+  LogIn,
+  LogOut,
+  Plus,
+  RefreshCw,
+  Settings,
+  SunMedium,
+  Wifi,
+  WifiOff,
+  Wrench,
+  X,
+} from 'lucide-react';
+import { useFieldOps } from '../../context/FieldOpsContext';
+import { ConnectionIndicator } from '../status/ConnectionIndicator';
+
+export type NavSection =
+  | 'dashboard'
+  | 'inspections'
+  | 'new_inspection'
+  | 'inspection_detail'
+  | 'work_orders'
+  | 'equipment'
+  | 'hybrid_control'
+  | 'reports'
+  | 'settings';
+
+interface AppShellProps {
+  activeSection: NavSection;
+  breadcrumb: string;
+  onNavigate: (section: NavSection) => void;
+  children: React.ReactNode;
+}
+
+const NAV_ITEMS: Array<{
+  id: NavSection;
+  label: string;
+  icon: typeof LayoutDashboard;
+}> = [
+  { id: 'dashboard', label: 'Overview', icon: LayoutDashboard },
+  { id: 'inspections', label: 'Inspections', icon: ClipboardCheck },
+  { id: 'work_orders', label: 'Work Orders', icon: Wrench },
+  { id: 'hybrid_control', label: 'Hybrid Control Centre', icon: Cpu },
+  { id: 'equipment', label: 'Equipment', icon: SunMedium },
+  { id: 'reports', label: 'Service Reports', icon: FileText },
+  { id: 'settings', label: 'Settings', icon: Settings },
+];
+
+export function AppShell({
+  activeSection,
+  breadcrumb,
+  onNavigate,
+  children,
+}: AppShellProps) {
+  const {
+    user,
+    readiness,
+    syncQueue,
+    lastSyncedAt,
+    isSyncing,
+    triggerSyncNow,
+    setOfflineOverride,
+    signIn,
+    signOut,
+    toast,
+    dismissToast,
+  } = useFieldOps();
+
+  const effectiveNavId =
+    activeSection === 'new_inspection' || activeSection === 'inspection_detail'
+      ? 'inspections'
+      : activeSection;
+
+  const failedSyncCount = syncQueue.filter((item) => item.lastError).length;
+
+  return (
+    <div className="min-h-screen flex bg-[#F8FAFC] text-[#0F172A]">
+      {/* Fixed Desktop Sidebar */}
+      <aside className="no-print w-64 shrink-0 bg-white border-r border-slate-200 flex flex-col justify-between hidden lg:flex">
+        <div>
+          <div className="h-16 px-6 flex items-center border-b border-slate-200">
+            <button
+              type="button"
+              onClick={() => onNavigate('dashboard')}
+              className="flex items-center gap-2.5 text-left"
+            >
+              <span className="w-8 h-8 rounded-lg bg-[#2563EB] text-white flex items-center justify-center shrink-0">
+                <Activity className="w-4 h-4" />
+              </span>
+              <span className="font-bold text-base tracking-tight text-slate-900 whitespace-nowrap">
+                FieldOps AI
+              </span>
+            </button>
+          </div>
+
+          <div className="px-4 py-4 border-b border-slate-100">
+            <p className="text-xs text-slate-500">Organisation</p>
+            <p className="text-sm font-semibold text-slate-900 truncate mt-0.5">
+              {user.orgName}
+            </p>
+            <p className="text-xs text-slate-500 mt-1">
+              {user.displayName} · {user.role === 'supervisor' ? 'Supervisor' : 'Technician'}
+            </p>
+          </div>
+
+          <nav className="p-3 space-y-1" aria-label="Primary Navigation">
+            {NAV_ITEMS.map(({ id, label, icon: Icon }) => {
+              const isActive = effectiveNavId === id;
+              return (
+                <button
+                  key={id}
+                  type="button"
+                  onClick={() => onNavigate(id)}
+                  className={`w-full flex items-center justify-between gap-3 px-3 py-2.5 rounded-lg text-sm font-medium transition-colors whitespace-nowrap ${
+                    isActive
+                      ? 'bg-blue-50 text-[#2563EB]'
+                      : 'text-slate-600 hover:bg-slate-50 hover:text-slate-900'
+                  }`}
+                >
+                  <span className="flex items-center gap-3">
+                    <Icon className="w-4 h-4 shrink-0" />
+                    <span>{label}</span>
+                  </span>
+                  {id === 'hybrid_control' && syncQueue.length > 0 && (
+                    <span className="font-mono text-xs tabular-nums text-amber-700">
+                      {syncQueue.length}
+                    </span>
+                  )}
+                </button>
+              );
+            })}
+          </nav>
+        </div>
+
+        {/* Bottom Auth & Device Status */}
+        <div className="p-4 border-t border-slate-200 space-y-3">
+          <div className="text-xs text-slate-600 space-y-1">
+            <div className="flex items-center justify-between">
+              <span className="text-slate-500">Connectivity</span>
+              <span
+                className={`font-medium ${
+                  readiness.effectiveOnline ? 'text-emerald-700' : 'text-amber-700'
+                }`}
+              >
+                {readiness.effectiveOnline ? 'Online' : 'Offline'}
+              </span>
+            </div>
+            <div className="flex items-center justify-between">
+              <span className="text-slate-500">Local AI</span>
+              <span
+                className={`font-mono text-[11px] ${
+                  readiness.localAvailability === 'available'
+                    ? 'text-[#0F766E] font-semibold'
+                    : 'text-slate-600'
+                }`}
+              >
+                {readiness.localAvailability === 'available'
+                  ? 'Ready'
+                  : readiness.localAvailability === 'downloadable'
+                    ? 'Downloadable'
+                    : 'Not Ready'}
+              </span>
+            </div>
+            <div className="flex items-center justify-between">
+              <span className="text-slate-500">Sync Queue</span>
+              <span className="font-mono tabular-nums text-slate-800">
+                {syncQueue.length} pending
+              </span>
+            </div>
+          </div>
+
+          {user.isAuthenticated ? (
+            <button
+              type="button"
+              onClick={signOut}
+              className="w-full inline-flex items-center justify-center gap-2 px-3 py-2 text-xs font-medium text-slate-700 bg-slate-50 hover:bg-slate-100 border border-slate-200 rounded-lg transition-colors whitespace-nowrap"
+            >
+              <LogOut className="w-3.5 h-3.5" />
+              Sign Out ({user.email.split('@')[0]})
+            </button>
+          ) : (
+            <button
+              type="button"
+              onClick={signIn}
+              className="w-full inline-flex items-center justify-center gap-2 px-3 py-2 text-xs font-medium text-white bg-[#2563EB] hover:bg-[#1D4ED8] rounded-lg transition-colors whitespace-nowrap"
+            >
+              <LogIn className="w-3.5 h-3.5" />
+              Sign In to Sync Cloud
+            </button>
+          )}
+        </div>
+      </aside>
+
+      {/* Main Column */}
+      <div className="flex-1 min-w-0 flex flex-col">
+        {/* Top Bar Contract: Breadcrumb Left — Primary Actions Right */}
+        <header className="no-print h-16 bg-white border-b border-slate-200 px-6 flex items-center justify-between gap-6 sticky top-0 z-20">
+          <div className="flex items-center gap-4 min-w-0">
+            <button
+              type="button"
+              onClick={() => onNavigate('dashboard')}
+              className="lg:hidden font-bold text-base text-slate-900 whitespace-nowrap shrink-0"
+            >
+              FieldOps AI
+            </button>
+            <div className="text-sm text-slate-500 truncate">
+              <span>FieldOps</span>
+              <span className="mx-2 text-slate-300">/</span>
+              <span className="font-medium text-slate-900">{breadcrumb}</span>
+            </div>
+          </div>
+
+          <div className="flex items-center gap-3 shrink-0">
+            <ConnectionIndicator
+              offlineOverride={readiness.offlineOverride}
+              pendingSyncCount={syncQueue.length}
+              lastSyncedAt={lastSyncedAt}
+              onClick={() => onNavigate('hybrid_control')}
+            />
+            <button
+              type="button"
+              onClick={() => setOfflineOverride(!readiness.offlineOverride)}
+              className={`inline-flex items-center gap-2 px-3 py-2 text-xs font-medium rounded-lg border transition-colors whitespace-nowrap shrink-0 ${
+                readiness.effectiveOnline
+                  ? 'border-slate-200 text-slate-700 bg-white hover:bg-slate-50'
+                  : 'border-amber-300 text-amber-800 bg-amber-50 hover:bg-amber-100'
+              }`}
+              title="Toggle simulated offline field mode to test local persistence and sync recovery"
+            >
+              {readiness.effectiveOnline ? (
+                <>
+                  <Wifi className="w-3.5 h-3.5 text-emerald-700" />
+                  Go Offline
+                </>
+              ) : (
+                <>
+                  <WifiOff className="w-3.5 h-3.5 text-amber-700" />
+                  Reconnect
+                </>
+              )}
+            </button>
+
+            <button
+              type="button"
+              onClick={() => onNavigate('new_inspection')}
+              className="inline-flex items-center gap-2 px-4 py-2 text-xs font-semibold text-white bg-[#2563EB] hover:bg-[#1D4ED8] rounded-lg transition-colors whitespace-nowrap shrink-0"
+            >
+              <Plus className="w-4 h-4" />
+              New Inspection
+            </button>
+          </div>
+        </header>
+
+        {/* Mobile Compact Nav */}
+        <div className="no-print lg:hidden bg-white border-b border-slate-200 px-4 py-2 overflow-x-auto flex items-center gap-2">
+          {NAV_ITEMS.map(({ id, label }) => (
+            <button
+              key={id}
+              type="button"
+              onClick={() => onNavigate(id)}
+              className={`px-3 py-1.5 text-xs font-medium rounded-md whitespace-nowrap shrink-0 ${
+                effectiveNavId === id
+                  ? 'bg-blue-50 text-[#2563EB]'
+                  : 'text-slate-600 hover:bg-slate-50'
+              }`}
+            >
+              {label}
+            </button>
+          ))}
+        </div>
+
+        {/* Persistent Offline Banner */}
+        {!readiness.effectiveOnline && (
+          <div className="no-print bg-amber-50 border-b border-amber-200 px-6 py-2.5 flex flex-wrap items-center justify-between gap-3 text-sm text-amber-900">
+            <div className="flex items-center gap-2.5">
+              <WifiOff className="w-4 h-4 text-amber-700 shrink-0" />
+              <span>
+                You&apos;re offline. Your inspection data will remain safely on this device
+                {readiness.offlineOverride ? ' (Offline Field Simulation active).' : '.'}
+              </span>
+            </div>
+            {readiness.offlineOverride && (
+              <button
+                type="button"
+                onClick={() => setOfflineOverride(false)}
+                className="text-xs font-semibold text-amber-900 underline hover:text-amber-700 whitespace-nowrap"
+              >
+                Restore Connection
+              </button>
+            )}
+          </div>
+        )}
+
+        {/* Pending Sync Notification Bar */}
+        {readiness.effectiveOnline && syncQueue.length > 0 && (
+          <div className="no-print bg-blue-50/70 border-b border-blue-200 px-6 py-2 flex flex-wrap items-center justify-between gap-3 text-xs text-slate-800">
+            <div className="flex items-center gap-2">
+              <HardDrive className="w-3.5 h-3.5 text-[#2563EB] shrink-0" />
+              <span>
+                <strong className="font-mono tabular-nums">{syncQueue.length}</strong> local record
+                {syncQueue.length === 1 ? ' is' : 's are'} waiting to synchronise to Firestore
+                {failedSyncCount > 0 ? ` (${failedSyncCount} retry pending — local data preserved)` : ''}.
+              </span>
+            </div>
+            <div className="flex items-center gap-3">
+              {user.isAuthenticated ? (
+                <button
+                  type="button"
+                  disabled={isSyncing}
+                  onClick={() => triggerSyncNow()}
+                  className="inline-flex items-center gap-1.5 font-semibold text-[#2563EB] hover:text-[#1D4ED8] disabled:opacity-50 whitespace-nowrap"
+                >
+                  <RefreshCw className={`w-3.5 h-3.5 ${isSyncing ? 'animate-spin' : ''}`} />
+                  {isSyncing ? 'Synchronising...' : 'Synchronise Now'}
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  onClick={signIn}
+                  className="font-semibold text-[#2563EB] hover:text-[#1D4ED8] underline whitespace-nowrap"
+                >
+                  Sign In with Google to Sync
+                </button>
+              )}
+            </div>
+          </div>
+        )}
+
+        {/* Toast Notification */}
+        {toast && (
+          <div className="no-print fixed bottom-5 right-5 z-50 max-w-md bg-white border border-slate-200 shadow-lg rounded-xl px-4 py-3 flex items-start gap-3">
+            <div
+              className={`text-sm ${
+                toast.tone === 'error'
+                  ? 'text-red-700'
+                  : toast.tone === 'warning'
+                    ? 'text-amber-800'
+                    : toast.tone === 'success'
+                      ? 'text-emerald-800'
+                      : 'text-slate-800'
+              }`}
+            >
+              {toast.text}
+            </div>
+            <button
+              type="button"
+              onClick={dismissToast}
+              aria-label="Dismiss notification"
+              className="text-slate-400 hover:text-slate-600 shrink-0"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+        )}
+
+        {/* Main Viewport */}
+        <main className="flex-1 p-6 lg:p-8 max-w-[1440px] w-full mx-auto">
+          {children}
+        </main>
+      </div>
+    </div>
+  );
+}

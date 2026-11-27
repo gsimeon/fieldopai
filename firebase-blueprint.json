@@ -1,0 +1,460 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Authenticated technician or supervisor profile with isolated PII.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "displayName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "email": {
+          "type": "string",
+          "format": "email",
+          "maxLength": 200
+        },
+        "orgName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "role": {
+          "type": "string",
+          "enum": ["technician", "supervisor"]
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["uid", "displayName", "email", "orgName", "role", "createdAt", "updatedAt"]
+    },
+    "Inspection": {
+      "title": "Inspection",
+      "description": "Field solar inspection record synced from offline IndexedDB storage.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "reference": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 32
+        },
+        "ownerId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "orgName": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "customerName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "siteName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "siteLocation": {
+          "type": "string",
+          "maxLength": 200
+        },
+        "inspectionDate": {
+          "type": "string",
+          "maxLength": 32
+        },
+        "assignedTechnician": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "equipmentCategory": {
+          "type": "string",
+          "enum": ["Inverter", "Battery Bank", "PV Array", "Charge Controller", "Distribution Board", "Other"]
+        },
+        "manufacturer": {
+          "type": "string",
+          "maxLength": 100
+        },
+        "model": {
+          "type": "string",
+          "maxLength": 100
+        },
+        "serialNumber": {
+          "type": "string",
+          "maxLength": 100
+        },
+        "installationDate": {
+          "type": "string",
+          "maxLength": 32
+        },
+        "problemDescription": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 2000
+        },
+        "dateFirstObserved": {
+          "type": "string",
+          "maxLength": 32
+        },
+        "operatingConditions": {
+          "type": "string",
+          "maxLength": 500
+        },
+        "errorCodes": {
+          "type": "string",
+          "maxLength": 200
+        },
+        "observedSymptoms": {
+          "type": "string",
+          "maxLength": 2000
+        },
+        "measurements": {
+          "type": "string",
+          "maxLength": 1000
+        },
+        "actionsPerformed": {
+          "type": "string",
+          "maxLength": 2000
+        },
+        "additionalNotes": {
+          "type": "string",
+          "maxLength": 2000
+        },
+        "photoCount": {
+          "type": "number"
+        },
+        "photoCaptions": {
+          "type": "array"
+        },
+        "status": {
+          "type": "string",
+          "enum": ["draft", "submitted", "under_review", "approved"]
+        },
+        "aiSummary": {
+          "type": "string",
+          "maxLength": 4000
+        },
+        "lastInferenceSource": {
+          "type": "string",
+          "enum": ["NONE", "ON_DEVICE", "IN_CLOUD", "FORCED_ON_DEVICE", "FORCED_IN_CLOUD"]
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "id",
+        "reference",
+        "ownerId",
+        "orgName",
+        "customerName",
+        "siteName",
+        "siteLocation",
+        "inspectionDate",
+        "assignedTechnician",
+        "equipmentCategory",
+        "manufacturer",
+        "model",
+        "serialNumber",
+        "installationDate",
+        "problemDescription",
+        "dateFirstObserved",
+        "operatingConditions",
+        "errorCodes",
+        "observedSymptoms",
+        "measurements",
+        "actionsPerformed",
+        "additionalNotes",
+        "photoCount",
+        "photoCaptions",
+        "status",
+        "aiSummary",
+        "lastInferenceSource",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "WorkOrder": {
+      "title": "WorkOrder",
+      "description": "Actionable maintenance work order with supervisor approval workflow.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "reference": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 32
+        },
+        "inspectionId": {
+          "type": "string",
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "ownerId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "orgName": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "equipmentSummary": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200
+        },
+        "reportedFault": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 1000
+        },
+        "assignedTechnician": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "priority": {
+          "type": "string",
+          "enum": ["Low", "Medium", "High", "Critical"]
+        },
+        "status": {
+          "type": "string",
+          "enum": ["Draft", "Submitted", "Under Review", "In Progress", "Resolved", "Closed"]
+        },
+        "recommendedSteps": {
+          "type": "string",
+          "maxLength": 3000
+        },
+        "requiredParts": {
+          "type": "string",
+          "maxLength": 1000
+        },
+        "supervisorNote": {
+          "type": "string",
+          "maxLength": 1000
+        },
+        "reviewedBy": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "id",
+        "reference",
+        "inspectionId",
+        "ownerId",
+        "orgName",
+        "equipmentSummary",
+        "reportedFault",
+        "assignedTechnician",
+        "priority",
+        "status",
+        "recommendedSteps",
+        "requiredParts",
+        "supervisorNote",
+        "reviewedBy",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "EquipmentItem": {
+      "title": "EquipmentItem",
+      "description": "Registered solar asset in the organisation equipment register.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "ownerId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "orgName": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "category": {
+          "type": "string",
+          "enum": ["Inverter", "Battery Bank", "PV Array", "Charge Controller", "Distribution Board", "Other"]
+        },
+        "manufacturer": {
+          "type": "string",
+          "maxLength": 100
+        },
+        "model": {
+          "type": "string",
+          "maxLength": 100
+        },
+        "serialNumber": {
+          "type": "string",
+          "maxLength": 100
+        },
+        "siteName": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "siteLocation": {
+          "type": "string",
+          "maxLength": 200
+        },
+        "customerName": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "installationDate": {
+          "type": "string",
+          "maxLength": 32
+        },
+        "status": {
+          "type": "string",
+          "enum": ["Operational", "Needs Inspection", "Fault Reported", "Decommissioned"]
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "id",
+        "ownerId",
+        "orgName",
+        "category",
+        "manufacturer",
+        "model",
+        "serialNumber",
+        "siteName",
+        "siteLocation",
+        "customerName",
+        "installationDate",
+        "status",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "InferenceLog": {
+      "title": "InferenceLog",
+      "description": "Append-only audit record of executed on-device or cloud AI inference operations.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "ownerId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "inspectionId": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "task": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "configuredMode": {
+          "type": "string",
+          "enum": ["ONLY_ON_DEVICE", "PREFER_ON_DEVICE", "ONLY_IN_CLOUD"]
+        },
+        "actualSource": {
+          "type": "string",
+          "enum": ["ON_DEVICE", "IN_CLOUD", "FORCED_ON_DEVICE", "FORCED_IN_CLOUD", "FAILED"]
+        },
+        "status": {
+          "type": "string",
+          "enum": ["completed", "failed"]
+        },
+        "durationMs": {
+          "type": "number"
+        },
+        "errorMessage": {
+          "type": "string",
+          "maxLength": 500
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "id",
+        "ownerId",
+        "inspectionId",
+        "task",
+        "configuredMode",
+        "actualSource",
+        "status",
+        "durationMs",
+        "errorMessage",
+        "createdAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "User profiles containing PII, strictly restricted to document owner and verified supervisor/admin."
+    },
+    "/inspections/{inspectionId}": {
+      "schema": { "$ref": "#/entities/Inspection" },
+      "description": "Field inspection records owned by technicians and reviewable by supervisors."
+    },
+    "/work_orders/{workOrderId}": {
+      "schema": { "$ref": "#/entities/WorkOrder" },
+      "description": "Work orders linked to inspections with role-gated supervisor closure."
+    },
+    "/equipment/{equipmentId}": {
+      "schema": { "$ref": "#/entities/EquipmentItem" },
+      "description": "Solar equipment register entries owned by organisation users."
+    },
+    "/inference_logs/{logId}": {
+      "schema": { "$ref": "#/entities/InferenceLog" },
+      "description": "Immutable hybrid AI inference execution audit logs."
+    }
+  }
+}

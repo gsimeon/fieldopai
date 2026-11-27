@@ -1,0 +1,366 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global Safety Net: Default-Deny
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // Global Primitives
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerified() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isOwner(uid) {
+      return isVerified() && request.auth.uid == uid;
+    }
+
+    function isBootstrappedAdmin() {
+      return isVerified() && request.auth.token.email == 'gsimeon2k@gmail.com';
+    }
+
+    function isSupervisor() {
+      return isBootstrappedAdmin() || (
+        isVerified() &&
+        exists(/databases/$(database)/documents/users/$(request.auth.uid)) &&
+        get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == 'supervisor'
+      );
+    }
+
+    // Validation Blueprint: UserProfile
+    function isValidUserProfile(data) {
+      return data.keys().hasAll(['uid', 'displayName', 'email', 'orgName', 'role', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'displayName', 'email', 'orgName', 'role', 'createdAt', 'updatedAt'])
+        && isValidId(data.uid)
+        && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 120
+        && data.email is string && data.email.size() >= 3 && data.email.size() <= 200
+        && data.orgName is string && data.orgName.size() >= 1 && data.orgName.size() <= 120
+        && data.role in ['technician', 'supervisor']
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    // Validation Blueprint: Inspection
+    function isValidInspection(data) {
+      return data.keys().hasAll([
+          'id', 'reference', 'ownerId', 'orgName', 'customerName', 'siteName',
+          'siteLocation', 'inspectionDate', 'assignedTechnician', 'equipmentCategory',
+          'manufacturer', 'model', 'serialNumber', 'installationDate',
+          'problemDescription', 'dateFirstObserved', 'operatingConditions',
+          'errorCodes', 'observedSymptoms', 'measurements', 'actionsPerformed',
+          'additionalNotes', 'photoCount', 'photoCaptions', 'status',
+          'aiSummary', 'lastInferenceSource', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'reference', 'ownerId', 'orgName', 'customerName', 'siteName',
+          'siteLocation', 'inspectionDate', 'assignedTechnician', 'equipmentCategory',
+          'manufacturer', 'model', 'serialNumber', 'installationDate',
+          'problemDescription', 'dateFirstObserved', 'operatingConditions',
+          'errorCodes', 'observedSymptoms', 'measurements', 'actionsPerformed',
+          'additionalNotes', 'photoCount', 'photoCaptions', 'status',
+          'aiSummary', 'lastInferenceSource', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.id)
+        && data.reference is string && data.reference.size() >= 3 && data.reference.size() <= 32
+        && isValidId(data.ownerId)
+        && data.orgName is string && data.orgName.size() <= 120
+        && data.customerName is string && data.customerName.size() >= 1 && data.customerName.size() <= 120
+        && data.siteName is string && data.siteName.size() >= 1 && data.siteName.size() <= 120
+        && data.siteLocation is string && data.siteLocation.size() <= 200
+        && data.inspectionDate is string && data.inspectionDate.size() <= 32
+        && data.assignedTechnician is string && data.assignedTechnician.size() <= 120
+        && data.equipmentCategory in ['Inverter', 'Battery Bank', 'PV Array', 'Charge Controller', 'Distribution Board', 'Other']
+        && data.manufacturer is string && data.manufacturer.size() <= 100
+        && data.model is string && data.model.size() <= 100
+        && data.serialNumber is string && data.serialNumber.size() <= 100
+        && data.installationDate is string && data.installationDate.size() <= 32
+        && data.problemDescription is string && data.problemDescription.size() >= 1 && data.problemDescription.size() <= 2000
+        && data.dateFirstObserved is string && data.dateFirstObserved.size() <= 32
+        && data.operatingConditions is string && data.operatingConditions.size() <= 500
+        && data.errorCodes is string && data.errorCodes.size() <= 200
+        && data.observedSymptoms is string && data.observedSymptoms.size() <= 2000
+        && data.measurements is string && data.measurements.size() <= 1000
+        && data.actionsPerformed is string && data.actionsPerformed.size() <= 2000
+        && data.additionalNotes is string && data.additionalNotes.size() <= 2000
+        && data.photoCount is int && data.photoCount >= 0 && data.photoCount <= 20
+        && data.photoCaptions is list && data.photoCaptions.size() <= 20
+        && (data.photoCaptions.size() == 0 || data.photoCaptions[0] is string)
+        && data.status in ['draft', 'submitted', 'under_review', 'approved']
+        && data.aiSummary is string && data.aiSummary.size() <= 4000
+        && data.lastInferenceSource in ['NONE', 'ON_DEVICE', 'IN_CLOUD', 'FORCED_ON_DEVICE', 'FORCED_IN_CLOUD']
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    // Validation Blueprint: WorkOrder
+    function isValidWorkOrder(data) {
+      return data.keys().hasAll([
+          'id', 'reference', 'inspectionId', 'ownerId', 'orgName',
+          'equipmentSummary', 'reportedFault', 'assignedTechnician',
+          'priority', 'status', 'recommendedSteps', 'requiredParts',
+          'supervisorNote', 'reviewedBy', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'reference', 'inspectionId', 'ownerId', 'orgName',
+          'equipmentSummary', 'reportedFault', 'assignedTechnician',
+          'priority', 'status', 'recommendedSteps', 'requiredParts',
+          'supervisorNote', 'reviewedBy', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.id)
+        && data.reference is string && data.reference.size() >= 3 && data.reference.size() <= 32
+        && isValidId(data.inspectionId)
+        && isValidId(data.ownerId)
+        && data.orgName is string && data.orgName.size() <= 120
+        && data.equipmentSummary is string && data.equipmentSummary.size() >= 1 && data.equipmentSummary.size() <= 200
+        && data.reportedFault is string && data.reportedFault.size() >= 1 && data.reportedFault.size() <= 1000
+        && data.assignedTechnician is string && data.assignedTechnician.size() <= 120
+        && data.priority in ['Low', 'Medium', 'High', 'Critical']
+        && data.status in ['Draft', 'Submitted', 'Under Review', 'In Progress', 'Resolved', 'Closed']
+        && data.recommendedSteps is string && data.recommendedSteps.size() <= 3000
+        && data.requiredParts is string && data.requiredParts.size() <= 1000
+        && data.supervisorNote is string && data.supervisorNote.size() <= 1000
+        && data.reviewedBy is string && data.reviewedBy.size() <= 120
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    // Validation Blueprint: EquipmentItem
+    function isValidEquipment(data) {
+      return data.keys().hasAll([
+          'id', 'ownerId', 'orgName', 'category', 'manufacturer', 'model',
+          'serialNumber', 'siteName', 'siteLocation', 'customerName',
+          'installationDate', 'status', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'ownerId', 'orgName', 'category', 'manufacturer', 'model',
+          'serialNumber', 'siteName', 'siteLocation', 'customerName',
+          'installationDate', 'status', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.id)
+        && isValidId(data.ownerId)
+        && data.orgName is string && data.orgName.size() <= 120
+        && data.category in ['Inverter', 'Battery Bank', 'PV Array', 'Charge Controller', 'Distribution Board', 'Other']
+        && data.manufacturer is string && data.manufacturer.size() <= 100
+        && data.model is string && data.model.size() <= 100
+        && data.serialNumber is string && data.serialNumber.size() <= 100
+        && data.siteName is string && data.siteName.size() <= 120
+        && data.siteLocation is string && data.siteLocation.size() <= 200
+        && data.customerName is string && data.customerName.size() <= 120
+        && data.installationDate is string && data.installationDate.size() <= 32
+        && data.status in ['Operational', 'Needs Inspection', 'Fault Reported', 'Decommissioned']
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    // Validation Blueprint: InferenceLog
+    function isValidInferenceLog(data) {
+      return data.keys().hasAll([
+          'id', 'ownerId', 'inspectionId', 'task', 'configuredMode',
+          'actualSource', 'status', 'durationMs', 'errorMessage', 'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'ownerId', 'inspectionId', 'task', 'configuredMode',
+          'actualSource', 'status', 'durationMs', 'errorMessage', 'createdAt'
+        ])
+        && isValidId(data.id)
+        && isValidId(data.ownerId)
+        && data.inspectionId is string && data.inspectionId.size() <= 64
+        && data.task is string && data.task.size() >= 1 && data.task.size() <= 120
+        && data.configuredMode in ['ONLY_ON_DEVICE', 'PREFER_ON_DEVICE', 'ONLY_IN_CLOUD']
+        && data.actualSource in ['ON_DEVICE', 'IN_CLOUD', 'FORCED_ON_DEVICE', 'FORCED_IN_CLOUD', 'FAILED']
+        && data.status in ['completed', 'failed']
+        && data.durationMs is number && data.durationMs >= 0 && data.durationMs <= 600000
+        && data.errorMessage is string && data.errorMessage.size() <= 500
+        && data.createdAt is timestamp;
+    }
+
+    // Collection: users (PII isolated to owner or bootstrapped admin)
+    match /users/{userId} {
+      allow get: if isVerified() && isValidId(userId) && (isOwner(userId) || isBootstrappedAdmin());
+      allow list: if isBootstrappedAdmin();
+      allow create: if isVerified()
+        && isValidId(userId)
+        && isValidUserProfile(incoming())
+        && incoming().uid == request.auth.uid
+        && userId == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && (incoming().role == 'technician' || isBootstrappedAdmin());
+      allow update: if isVerified()
+        && isValidId(userId)
+        && isValidUserProfile(incoming())
+        && incoming().uid == existing().uid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          isBootstrappedAdmin() ||
+          (
+            isOwner(userId) &&
+            incoming().role == existing().role &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'orgName', 'updatedAt'])
+          )
+        );
+      allow delete: if isBootstrappedAdmin() && isValidId(userId);
+    }
+
+    // Collection: inspections
+    match /inspections/{inspectionId} {
+      allow get: if isVerified() && isValidId(inspectionId) && (existing().ownerId == request.auth.uid || isSupervisor());
+      allow list: if isVerified() && (resource.data.ownerId == request.auth.uid || isBootstrappedAdmin());
+      allow create: if isVerified()
+        && isValidId(inspectionId)
+        && isValidInspection(incoming())
+        && incoming().id == inspectionId
+        && incoming().ownerId == request.auth.uid
+        && incoming().status in ['draft', 'submitted']
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isVerified()
+        && isValidId(inspectionId)
+        && isValidInspection(incoming())
+        && incoming().id == existing().id
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          isBootstrappedAdmin() ||
+          (
+            existing().ownerId == request.auth.uid &&
+            existing().status != 'approved' &&
+            incoming().status in ['draft', 'submitted'] &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'customerName', 'siteName', 'siteLocation', 'inspectionDate',
+              'assignedTechnician', 'equipmentCategory', 'manufacturer', 'model',
+              'serialNumber', 'installationDate', 'problemDescription',
+              'dateFirstObserved', 'operatingConditions', 'errorCodes',
+              'observedSymptoms', 'measurements', 'actionsPerformed',
+              'additionalNotes', 'photoCount', 'photoCaptions', 'status',
+              'aiSummary', 'lastInferenceSource', 'updatedAt'
+            ])
+          ) ||
+          (
+            isSupervisor() &&
+            existing().status != 'approved' &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])
+          )
+        );
+      allow delete: if isVerified() && isValidId(inspectionId) && (
+        isBootstrappedAdmin() ||
+        (existing().ownerId == request.auth.uid && existing().status == 'draft')
+      );
+    }
+
+    // Collection: work_orders
+    match /work_orders/{workOrderId} {
+      allow get: if isVerified() && isValidId(workOrderId) && (existing().ownerId == request.auth.uid || isSupervisor());
+      allow list: if isVerified() && (resource.data.ownerId == request.auth.uid || isBootstrappedAdmin());
+      allow create: if isVerified()
+        && isValidId(workOrderId)
+        && isValidWorkOrder(incoming())
+        && incoming().id == workOrderId
+        && incoming().ownerId == request.auth.uid
+        && incoming().status in ['Draft', 'Submitted']
+        && incoming().supervisorNote == ''
+        && incoming().reviewedBy == ''
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isVerified()
+        && isValidId(workOrderId)
+        && isValidWorkOrder(incoming())
+        && incoming().id == existing().id
+        && incoming().ownerId == existing().ownerId
+        && incoming().inspectionId == existing().inspectionId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          isBootstrappedAdmin() ||
+          (
+            existing().ownerId == request.auth.uid &&
+            existing().status != 'Closed' &&
+            incoming().status in ['Draft', 'Submitted', 'In Progress'] &&
+            incoming().supervisorNote == existing().supervisorNote &&
+            incoming().reviewedBy == existing().reviewedBy &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'equipmentSummary', 'reportedFault', 'assignedTechnician',
+              'priority', 'status', 'recommendedSteps', 'requiredParts', 'updatedAt'
+            ])
+          ) ||
+          (
+            isSupervisor() &&
+            existing().status != 'Closed' &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'status', 'priority', 'supervisorNote', 'reviewedBy', 'updatedAt'
+            ])
+          )
+        );
+      allow delete: if isVerified() && isValidId(workOrderId) && (
+        isBootstrappedAdmin() ||
+        (existing().ownerId == request.auth.uid && existing().status == 'Draft')
+      );
+    }
+
+    // Collection: equipment
+    match /equipment/{equipmentId} {
+      allow get: if isVerified() && isValidId(equipmentId) && (existing().ownerId == request.auth.uid || isSupervisor());
+      allow list: if isVerified() && (resource.data.ownerId == request.auth.uid || isBootstrappedAdmin());
+      allow create: if isVerified()
+        && isValidId(equipmentId)
+        && isValidEquipment(incoming())
+        && incoming().id == equipmentId
+        && incoming().ownerId == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isVerified()
+        && isValidId(equipmentId)
+        && isValidEquipment(incoming())
+        && incoming().id == existing().id
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          isBootstrappedAdmin() ||
+          (
+            existing().ownerId == request.auth.uid &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'category', 'manufacturer', 'model', 'serialNumber',
+              'siteName', 'siteLocation', 'customerName',
+              'installationDate', 'status', 'updatedAt'
+            ])
+          )
+        );
+      allow delete: if isVerified() && isValidId(equipmentId) && (existing().ownerId == request.auth.uid || isBootstrappedAdmin());
+    }
+
+    // Collection: inference_logs (Append-only audit trail)
+    match /inference_logs/{logId} {
+      allow get: if isVerified() && isValidId(logId) && (existing().ownerId == request.auth.uid || isSupervisor());
+      allow list: if isVerified() && (resource.data.ownerId == request.auth.uid || isBootstrappedAdmin());
+      allow create: if isVerified()
+        && isValidId(logId)
+        && isValidInferenceLog(incoming())
+        && incoming().id == logId
+        && incoming().ownerId == request.auth.uid
+        && incoming().createdAt == request.time;
+      allow update: if false;
+      allow delete: if isBootstrappedAdmin() && isValidId(logId);
+    }
+  }
+}

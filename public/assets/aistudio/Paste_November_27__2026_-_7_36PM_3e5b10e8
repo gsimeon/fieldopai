@@ -1,0 +1,2080 @@
+go ahead
+FieldOps AI — Phase 2: Product Design & Implementation Preparation
+We are moving from product strategy into the actual application blueprint.
+
+My recommendation is to design FieldOps AI as a professional engineering operations platform, not a generic AI dashboard. The interface should make a technician's work easier, while making the hybrid AI technology visible enough for judges to understand and evaluate.
+
+I am freezing the initial product scope around one complete workflow:
+
+Inspect → Capture → Analyse locally → Synchronise → Enrich in the cloud → Review → Report.
+
+We will use a bright, clean interface with white backgrounds, restrained blue and teal accents, clear typography and excellent offline-state visibility.
+
+FIELDOPS AI
+Phase 2 — UX/UI Design Specification & Engineering Implementation Blueprint
+Product: FieldOps AI
+Release: BuildHybridAI 2026 Competition MVP
+Design version: 1.0
+Platform: Web / Chrome Desktop
+Frontend: React + TypeScript + Vite
+AI: Firebase AI Logic Hybrid Inference
+Backend: Firebase Authentication, Firestore, Cloud Storage, App Check and Remote Config
+
+PART A — APPLICATION INFORMATION ARCHITECTURE
+1. Application sitemap
+FIELDOPS AI
+│
+├── PUBLIC
+│   ├── Welcome
+│   ├── Login
+│   ├── Register
+│   ├── Create Organisation
+│   └── Password Recovery
+│
+├── APPLICATION
+│   │
+│   ├── Dashboard
+│   │   ├── Operational Summary
+│   │   ├── Recent Inspections
+│   │   ├── Open Work Orders
+│   │   └── Synchronisation Summary
+│   │
+│   ├── Inspections
+│   │   ├── All Inspections
+│   │   ├── New Inspection
+│   │   ├── Inspection Details
+│   │   ├── Evidence Gallery
+│   │   └── AI Assistance
+│   │
+│   ├── Work Orders
+│   │   ├── All Work Orders
+│   │   ├── Create Work Order
+│   │   ├── Work Order Details
+│   │   └── Work History
+│   │
+│   ├── Equipment
+│   │   ├── Equipment Register
+│   │   ├── Equipment Details
+│   │   └── Maintenance History
+│   │
+│   ├── AI INTELLIGENCE
+│   │   ├── Field Assistant
+│   │   ├── Local AI Status
+│   │   ├── Cloud AI Status
+│   │   └── Hybrid Control Centre
+│   │
+│   ├── Reports
+│   │   ├── Inspection Reports
+│   │   ├── Service Reports
+│   │   └── Export Reports
+│   │
+│   ├── Team
+│   │   ├── Members
+│   │   ├── Invitations
+│   │   └── Roles
+│   │
+│   └── Settings
+│       ├── Organisation
+│       ├── Profile
+│       ├── AI Preferences
+│       ├── Data & Privacy
+│       └── Sign Out
+│
+└── SYSTEM
+    ├── Offline State
+    ├── Sync Queue
+    ├── Error Recovery
+    └── Notifications
+For the competition MVP, the primary navigation should expose Dashboard, Inspections, Work Orders, AI Assistant, Reports and Settings. Equipment and Team can initially have basic implementations.
+
+PART B — SCREEN-BY-SCREEN DESIGN
+2. Screen 1: Login and onboarding
+Purpose
+Allow a technician or company representative to access FieldOps AI.
+
+Layout
+Left section: FieldOps AI branding and product value proposition.
+
+Right section: Login form.
+
+Email address.
+
+Password.
+
+Remember session.
+
+Sign in.
+
+Create account.
+
+Forgot password.
+
+Onboarding
+New users should be able to:
+
+Create an account.
+
+Create an organisation or accept an invitation.
+
+Select their role.
+
+Enter their organisation name.
+
+Access the dashboard.
+
+For the initial competition demonstration, organisation creation can be limited to an owner account.
+
+3. Screen 2: Main dashboard
+Purpose
+Provide an immediate view of field operations.
+
+Layout
+Top navigation:
+
+FieldOps AI logo.
+
+Organisation selector.
+
+Connection status.
+
+Notifications.
+
+User profile.
+
+Sidebar:
+
+Overview.
+
+Inspections.
+
+Work Orders.
+
+Equipment.
+
+AI Assistant.
+
+Reports.
+
+Team.
+
+Settings.
+
+Main content:
+
+Welcome section
+
+"Good morning. Here's your field operations overview."
+
+Primary action:
+
+New Inspection.
+
+Operational summary cards
+
+Card	Information
+Total Inspections	All recorded inspections
+Open Work Orders	Unresolved work
+Pending Sync	Local records waiting to upload
+Awaiting Review	Submitted reports awaiting supervisor review
+Recent activity
+
+Table columns:
+
+Inspection reference.
+
+Equipment.
+
+Technician.
+
+Date.
+
+Status.
+
+Action.
+
+AI activity panel
+
+Display:
+
+Local AI readiness.
+
+Cloud AI connectivity.
+
+Recent inference activity.
+
+Number of pending AI-assisted tasks.
+
+Important: Show actual availability and recorded operations, not simulated statistics.
+
+4. Screen 3: Create inspection
+This is one of the most important screens in the product.
+
+Design approach
+Use a structured multi-section form rather than a long, overwhelming page.
+
+Section 1 — Site information
+
+Customer.
+
+Site name.
+
+Site location.
+
+Inspection date.
+
+Assigned technician.
+
+Section 2 — Equipment information
+
+Equipment category.
+
+Manufacturer.
+
+Model.
+
+Serial number.
+
+Installation date, if known.
+
+Section 3 — Reported problem
+
+Problem description.
+
+Date first observed.
+
+Operating conditions.
+
+Error codes.
+
+Section 4 — Technician observations
+
+Observed symptoms.
+
+Measurements.
+
+Actions already performed.
+
+Additional notes.
+
+Section 5 — Photographic evidence
+
+Add photograph.
+
+Preview image.
+
+Add caption.
+
+Remove photograph.
+
+Section 6 — Save and analyse
+
+Save draft.
+
+Request AI assistance.
+
+Submit inspection.
+
+The application must allow saving without internet access.
+
+5. Screen 4: Inspection details and AI assistant
+This screen is central to the competition demonstration.
+
+Proposed layout
+Left side:
+
+Inspection details.
+
+Equipment information.
+
+Technician observations.
+
+Photographs.
+
+Work performed.
+
+Right side:
+
+AI assistant.
+
+Execution mode.
+
+AI results.
+
+Suggested next steps.
+
+The AI assistant should not resemble a generic ChatGPT clone.
+
+It should provide specific actions:
+
+Structure my inspection notes.
+
+Identify missing information.
+
+Generate a preliminary checklist.
+
+Analyse inspection using cloud AI.
+
+Prepare a maintenance report.
+
+AI result presentation
+Each result should have:
+
+Task description.
+
+Actual inference source.
+
+Generated timestamp.
+
+Structured output.
+
+Confidence limitations.
+
+Review and edit controls.
+
+Save result action.
+
+Example labels:
+
+ON-DEVICE INFERENCE
+
+CLOUD INFERENCE
+
+These labels must be driven by actual SDK execution metadata.
+
+6. Screen 5: Hybrid Intelligence Control Centre
+This is our signature technical demonstration screen.
+
+Purpose
+Allow the user and judges to understand how the application uses local and cloud intelligence.
+
+Layout
+Execution summary
+
+Total local AI requests.
+
+Total cloud AI requests.
+
+Failed requests.
+
+Pending tasks.
+
+Inference activity table
+
+Time	Operation	Execution source	Status
+10:15	Structure inspection	On-device	Completed
+10:19	Analyse report	Cloud	Completed
+10:23	Generate checklist	On-device	Completed
+The values above are illustrative examples, not actual execution records.
+
+Model readiness
+
+Display:
+
+Browser compatibility.
+
+Local model readiness.
+
+Local inference availability.
+
+Firebase AI Logic connection.
+
+Cloud availability.
+
+Offline operations
+
+Pending inspections.
+
+Pending photographs.
+
+Failed synchronisations.
+
+Last successful synchronisation.
+
+Do not display fabricated performance improvements, cost savings or latency statistics.
+
+7. Screen 6: Work orders
+Purpose
+Convert field observations into actionable work.
+
+Table:
+
+Work order reference.
+
+Equipment.
+
+Reported fault.
+
+Assigned technician.
+
+Priority.
+
+Status.
+
+Last updated.
+
+Status options:
+
+Draft.
+
+Submitted.
+
+Under Review.
+
+In Progress.
+
+Resolved.
+
+Closed.
+
+Supervisor actions:
+
+Approve.
+
+Request more information.
+
+Escalate.
+
+Mark resolved.
+
+A technician must not be able to close work that requires supervisor approval.
+
+8. Screen 7: Service reports
+A professional report should be exportable as PDF.
+
+Suggested report structure:
+
+Company identity.
+
+Customer and site details.
+
+Equipment details.
+
+Inspection date.
+
+Reported problem.
+
+Technician observations.
+
+Measurements.
+
+Photographic evidence.
+
+Work performed.
+
+AI-generated recommendations.
+
+Outstanding issues.
+
+Technician declaration.
+
+Supervisor review.
+
+Include a clear disclaimer that AI-generated suggestions are not certified engineering conclusions.
+
+9. Screen 8: Offline and synchronisation experience
+This screen behaviour is as important as the main dashboard.
+
+Online state
+Display a connection indicator and last successful synchronisation.
+
+Offline state
+Display a persistent, non-intrusive banner:
+
+"You're offline. Your inspection data will remain on this device."
+
+Local AI unavailable
+Display:
+
+"Local AI is not ready on this device. You can continue recording your inspection and request cloud assistance when connectivity returns."
+
+Synchronisation pending
+Display:
+
+"3 inspection records are waiting to synchronise."
+
+Synchronisation failure
+Display:
+
+Failed record.
+
+Reason, where available.
+
+Retry action.
+
+Local record preservation confirmation.
+
+Never delete a local record merely because synchronisation failed.
+
+PART C — VISUAL DESIGN SYSTEM
+10. Brand direction
+Brand name: FieldOps AI
+
+Proposed tagline: Intelligent Field Operations. Anywhere.
+
+Colour tokens
+Token	Colour	Application
+Primary	#2563EB	Main actions and navigation
+Primary Dark	#1D4ED8	Hover and emphasis
+Secondary	#0F766E	Supporting accents
+Background	#F8FAFC	Application background
+Surface	#FFFFFF	Cards and panels
+Text Primary	#0F172A	Headings
+Text Secondary	#64748B	Supporting information
+Success	#15803D	Completed states
+Warning	#D97706	Pending states
+Danger	#DC2626	Errors and critical alerts
+Border	#E2E8F0	Dividers and boundaries
+Typography
+Recommended:
+
+Inter for primary UI typography.
+
+Font weights: 400, 500, 600 and 700.
+
+Dashboard headings: 24–28px.
+
+Section headings: 18–20px.
+
+Body text: 14–16px.
+
+Supporting labels: 12–13px.
+
+Spacing
+Use a consistent 4px spacing scale.
+
+Small: 8px.
+
+Medium: 16px.
+
+Large: 24px.
+
+Section spacing: 32px.
+
+Component design
+Create reusable components:
+
+AppSidebar.
+
+TopNavigation.
+
+ConnectionIndicator.
+
+SyncStatus.
+
+MetricCard.
+
+DataTable.
+
+StatusBadge.
+
+InspectionForm.
+
+EquipmentSelector.
+
+EvidenceUploader.
+
+AIExecutionCard.
+
+AIResultPanel.
+
+WorkOrderCard.
+
+ReportPreview.
+
+EmptyState.
+
+ErrorState.
+
+ConfirmationDialog.
+
+Design rules
+Avoid excessive gradients.
+
+Avoid dark-mode-first design.
+
+Use whitespace to improve readability.
+
+Use restrained shadows.
+
+Prefer structured information over decorative elements.
+
+Ensure tables remain usable at smaller desktop widths.
+
+Provide accessible keyboard focus indicators.
+
+Use icons consistently.
+
+PART D — TECHNICAL IMPLEMENTATION BLUEPRINT
+11. Repository structure
+Recommended repository:
+
+github.com/gsimeon/fieldops-ai
+
+fieldops-ai/
+│
+├── public/
+│   ├── favicon.svg
+│   └── assets/
+│
+├── src/
+│   │
+│   ├── app/
+│   │   ├── App.tsx
+│   │   ├── routes.tsx
+│   │   └── providers.tsx
+│   │
+│   ├── components/
+│   │   ├── layout/
+│   │   ├── navigation/
+│   │   ├── forms/
+│   │   ├── tables/
+│   │   ├── status/
+│   │   ├── ai/
+│   │   └── common/
+│   │
+│   ├── features/
+│   │   ├── auth/
+│   │   ├── dashboard/
+│   │   ├── inspections/
+│   │   ├── equipment/
+│   │   ├── work-orders/
+│   │   ├── reports/
+│   │   ├── team/
+│   │   └── hybrid-control/
+│   │
+│   ├── services/
+│   │   ├── firebase/
+│   │   ├── ai/
+│   │   │   ├── ai-client.ts
+│   │   │   ├── inference-router.ts
+│   │   │   ├── local-inference.ts
+│   │   │   ├── cloud-inference.ts
+│   │   │   ├── ai-schemas.ts
+│   │   │   └── ai-observability.ts
+│   │   │
+│   │   ├── sync/
+│   │   │   ├── sync-engine.ts
+│   │   │   ├── sync-queue.ts
+│   │   │   └── conflict-resolution.ts
+│   │   │
+│   │   ├── storage/
+│   │   │   ├── indexeddb.ts
+│   │   │   └── file-storage.ts
+│   │   │
+│   │   └── permissions/
+│   │
+│   ├── hooks/
+│   ├── lib/
+│   ├── schemas/
+│   ├── types/
+│   ├── utils/
+│   └── styles/
+│
+├── tests/
+│   ├── unit/
+│   ├── integration/
+│   └── e2e/
+│
+├── firebase/
+│   └── firestore.rules
+│
+├── docs/
+│   ├── PRD.md
+│   ├── ARCHITECTURE.md
+│   ├── SECURITY.md
+│   ├── TESTING.md
+│   └── DEMO-SCRIPT.md
+│
+├── .env.example
+├── .gitignore
+├── LICENSE
+├── README.md
+├── package.json
+└── vite.config.ts
+12. Application service boundaries
+AI service
+The AI layer must be independent of the React interface.
+
+It should expose methods such as:
+
+structureInspection()
+
+generateChecklist()
+
+analyseInspection()
+
+generateServiceReport()
+
+getInferenceStatus()
+
+The methods should return typed results and execution metadata.
+
+Data service
+Responsible for:
+
+Local reads and writes.
+
+Firestore operations.
+
+Inspection management.
+
+Work order management.
+
+Report retrieval.
+
+Synchronisation service
+Responsible for:
+
+Pending records.
+
+Retry logic.
+
+File uploads.
+
+Duplicate prevention.
+
+Conflict detection.
+
+Synchronisation status.
+
+Authentication and permissions
+Responsible for:
+
+Firebase identity.
+
+Organisation membership.
+
+Role checks.
+
+Protected routes.
+
+Firestore access control.
+
+Do not treat frontend role checks as a security boundary. Enforce permissions in Firebase Security Rules.
+
+PART E — IMPLEMENTATION BACKLOG
+13. Development epics
+Epic 1 — Project foundation
+Initialise React, Vite and TypeScript.
+
+Configure Tailwind.
+
+Install UI components.
+
+Configure routing.
+
+Configure environment variables.
+
+Configure Firebase.
+
+Establish linting and formatting.
+
+Add test infrastructure.
+
+Add Apache-2.0 licence.
+
+Acceptance: Application builds successfully and the Firebase configuration is loaded from environment variables.
+
+Epic 2 — Authentication and organisation
+Register.
+
+Login.
+
+Password recovery.
+
+Create organisation.
+
+Organisation membership.
+
+Role-based access.
+
+Firestore Security Rules.
+
+Acceptance: Users cannot access another organisation's operational records.
+
+Epic 3 — Inspection management
+Inspection form.
+
+Equipment details.
+
+Customer details.
+
+Evidence upload.
+
+Draft persistence.
+
+Inspection listing.
+
+Inspection details.
+
+Acceptance: An inspection can be created and reopened after browser refresh, including without internet connectivity.
+
+Epic 4 — Firebase AI Logic integration
+Install compatible Firebase SDK.
+
+Configure AI Logic.
+
+Configure supported local inference.
+
+Configure cloud model.
+
+Implement local task schema.
+
+Implement cloud task schema.
+
+Implement inference router.
+
+Capture actual inference source.
+
+Validate outputs.
+
+Handle unavailable models.
+
+Acceptance: Real local and cloud requests are verified independently.
+
+Epic 5 — Offline synchronisation
+IndexedDB.
+
+Local record repository.
+
+Pending sync queue.
+
+Image persistence.
+
+Upload retries.
+
+Duplicate protection.
+
+Conflict handling.
+
+Synchronisation dashboard.
+
+Acceptance: Offline inspection records and their images synchronise successfully after connectivity returns, without duplicate records.
+
+Epic 6 — Work orders and reporting
+Create work orders.
+
+Assign technicians.
+
+Update work order status.
+
+Supervisor review.
+
+Generate reports.
+
+Export PDF.
+
+Acceptance: A technician can submit an inspection and a supervisor can review the associated work order.
+
+Epic 7 — Hybrid Control Centre
+Execution event model.
+
+Local execution tracking.
+
+Cloud execution tracking.
+
+Model readiness.
+
+Sync activity.
+
+Error visibility.
+
+Acceptance: The dashboard shows real recorded AI operations, not hardcoded examples.
+
+Epic 8 — Submission readiness
+Responsive refinement.
+
+Security review.
+
+Test suite.
+
+README.
+
+Demo script.
+
+Public deployment.
+
+Public GitHub repository.
+
+Open-source licence.
+
+YouTube demonstration.
+
+Acceptance: A fresh user can access the hosted application and reproduce the main demonstration workflow.
+
+PART F — DEVELOPMENT PRIORITY AND RELEASE GATES
+14. Release gates
+Gate 1: Technology proof
+Must demonstrate:
+
+Firebase AI Logic connection.
+
+Local model availability.
+
+Successful local request.
+
+Successful cloud request.
+
+Actual execution-source identification.
+
+Gate 2: Operational proof
+Must demonstrate:
+
+Inspection creation.
+
+Local persistence.
+
+Offline operation.
+
+Synchronisation.
+
+No duplicate inspection records.
+
+Gate 3: Product proof
+Must demonstrate:
+
+Authentication.
+
+Work orders.
+
+Supervisor review.
+
+Report generation.
+
+Coherent user experience.
+
+Gate 4: Submission proof
+Must demonstrate:
+
+Public repository.
+
+Open-source licence.
+
+Hosted application.
+
+Working video.
+
+Completed Devpost description.
+
+A gate must not be marked complete until the required evidence exists.
+
+PART G — COMPETITION DEMONSTRATION
+15. Three-minute video structure
+Time	Demonstration
+0:00–0:20	Introduce FieldOps AI and the problem
+0:20–0:45	Create a solar inspection
+0:45–1:15	Demonstrate actual local inference
+1:15–1:40	Disconnect internet and continue working
+1:40–2:00	Reconnect and synchronise
+2:00–2:25	Demonstrate cloud AI enrichment
+2:25–2:45	Supervisor reviews the report
+2:45–3:00	Show the Hybrid Intelligence Control Centre and conclude
+The demonstration must be recorded from the actual running application.
+
+Do not use mocked execution-source labels or staged success indicators.
+
+FINAL IMPLEMENTATION PRINCIPLES
+Complete the core workflow before adding secondary features.
+
+Verify local inference early.
+
+Keep AI services separate from UI components.
+
+Preserve unsynchronised field data.
+
+Validate AI output before saving it.
+
+Enforce organisation-level data security.
+
+Make every important operational state visible.
+
+Never fabricate test results, performance metrics or deployment status.
+
+Maintain a working application throughout development.
+
+Reserve the final day for regression testing and submission.
+
+Definition of success: A solar technician can capture and structure a genuine inspection offline, obtain supported local AI assistance, reconnect, synchronise the record, receive more advanced cloud assistance and submit a professional report for supervisor review.
+
+2. The next critical engineering decision
+Before development, we need to establish whether the local inference environment is actually available. This is our highest technical risk.
+
+I recommend we begin with a small technology proof rather than spending time implementing the entire dashboard.
+
+Phase 2A — Technology readiness check
+Please confirm the development environment so the implementation plan matches your actual setup.
+
+1. Which coding environment will you use?
+
+
+
+Google Antigravity
+
+VS Code with Codex
+
+Cursor
+
+Android Studio
+2. Operating system
+
+
+
+Windows 11
+
+Windows 10
+
+macOS
+
+Linux
+3. Chrome version
+
+
+
+Chrome 157 or newer
+
+Chrome 139–156
+
+I need to check
+4. Firebase project status
+
+
+I already have a Firebase project
+
+
+I need to create one
+5. GitHub repository
+
+
+
+Create a new repository
+
+I already created gsimeon/fieldops-ai
+My next engineering deliverable will be the runnable Firebase AI Logic hybrid inference proof of concept, including project setup, actual SDK calls, local/cloud execution verification, and test cases. We should establish that foundation before investing in the full application interface.
+
+Proceed with FieldOps AI technical implementation preparation. My environment: IDE: Antigravity; OS: Windows 11; Chrome: Chrome 157 or newer; Firebase: I need to create one; Repository: Create a new repository. Start with the Firebase AI Logic hybrid inference proof of concept and exact setup instructions.
+FieldOps AI — Phase 2A: Firebase Hybrid Inference Proof of Concept
+Technical implementation preparation Windows 11 · Antigravity · Chrome
+
+We will start with a small, independently testable application called the FieldOps AI Hybrid Engine.
+
+This will be the technical foundation of the full product. It will prove that our application can:
+
+Connect to Firebase AI Logic.
+
+Execute an AI request using the local Chrome model.
+
+Execute an AI request using cloud inference.
+
+Identify the actual execution source.
+
+Handle unavailable local models and network failures.
+
+Validate AI-generated structured data.
+
+Preserve inspection data when the device is offline.
+
+Important engineering decision: We will not build the full dashboard first. We will establish that the most important technology in the competition works on your actual Windows 11 computer.
+
+Our initial repository will be:
+
+github.com/gsimeon/fieldops-ai
+
+We will use React, Vite, TypeScript and the Firebase JavaScript SDK.
+
+1. Confirm the current Firebase requirements
+I checked the current Firebase documentation, updated November 18, 2026.
+
+Hybrid inference compatibility
+
+Supported
+Requirement
+
+Our setup
+
+Operating system
+
+Windows 11
+
+Browser
+
+Chrome 157+
+
+Minimum Chrome
+
+139 Desktop
+
+Firebase JS SDK
+
+12.5.0+
+
+Cloud AI provider
+
+Gemini Developer API
+
+Local AI provider
+
+Chrome Prompt API
+
+Firebase integration
+
+Firebase AI Logic
+
+App protection
+
+Firebase App Check
+
+Sources: 
+Firebase
++2
+
+There is one important consideration: Chrome 157+ does not automatically guarantee that the local model is available. Hardware, available storage, model download and browser configuration also matter.
+
+2. Create the Firebase project
+Action required in your browser
+Open the official Firebase Console.
+
+Follow these steps.
+
+Step 1 — Create project
+
+Click Add project.
+
+Enter the project name: FieldOps AI.
+
+Allow Firebase to generate the project ID, or choose an available ID.
+
+Google Analytics is optional. You can disable it for this MVP.
+
+Create the project.
+
+I recommend using the following naming convention:
+
+Resource
+
+Proposed name
+
+Project display name
+
+FieldOps AI
+
+Project ID
+
+fieldops-ai-[unique suffix]
+
+Web app
+
+FieldOps AI Web
+
+GitHub repository
+
+gsimeon/fieldops-ai
+
+The project ID must be globally unique, so the suggested ID is not guaranteed to be available.
+
+Step 2 — Activate Firebase AI Logic
+
+Inside the Firebase project:
+
+Open AI Services → AI Logic.
+
+Click Get started.
+
+Select Gemini Developer API.
+
+Follow the guided configuration.
+
+Allow Firebase to configure the required APIs.
+
+Register your web application when prompted.
+
+I recommend Gemini Developer API for this initial proof of concept because Firebase documents it as a quick-start option without requiring a billing account. Usage is still subject to the applicable free-tier quotas and limits. 
+
+Firebase
++1
+
+Step 3 — Register the web application
+
+Select the Web icon, then enter:
+
+FieldOps AI Web
+
+Register the application and copy its Firebase configuration.
+
+It will look similar to this:
+
+const firebaseConfig = {
+  apiKey: "YOUR_API_KEY",
+  authDomain: "YOUR_PROJECT.firebaseapp.com",
+  projectId: "YOUR_PROJECT_ID",
+  storageBucket: "YOUR_BUCKET",
+  messagingSenderId: "YOUR_SENDER_ID",
+  appId: "YOUR_APP_ID"
+};
+
+These are public Firebase client configuration values, not service-account credentials. Never put a service-account private key or Gemini API secret in frontend code.
+
+3. Configure Firebase App Check
+This is essential. Firebase automatically enforces App Check for Firebase AI Logic as of November 2, 2026. We must account for it from the beginning. 
+
+Firebase
++1
+
+For development, we will use the App Check debug token.
+
+In Firebase:
+
+Open Security → App Check.
+
+Find your registered web application.
+
+Configure a web attestation provider for production readiness. Firebase recommends reCAPTCHA Enterprise for new web integrations.
+
+Keep the debug provider for local development.
+
+Check the APIs tab to verify Firebase AI Logic enforcement.
+
+For the development build, the debug token is enabled with:
+
+self.FIREBASE_APPCHECK_DEBUG_TOKEN = true;
+
+When the application runs, Firebase will print a debug token in Chrome Developer Tools.
+
+Register that token under:
+
+App Check → Apps → FieldOps AI Web → Manage debug tokens.
+
+Do not put the generated debug token in GitHub or production code.
+
+For production, use a real reCAPTCHA Enterprise site key and a separate production configuration. Never add localhost to your production reCAPTCHA key's allowed domains. 
+
+Firebase
++2
+
+4. Prepare Chrome for local AI
+Critical technology test
+We need to prepare Chrome before writing the application code.
+
+Step 4.1 — Check Chrome
+Open:
+
+chrome://settings/help
+
+Confirm that Chrome is version 157 or later.
+
+Step 4.2 — Enable the Prompt API
+Open:
+
+chrome://flags/#prompt-api-for-gemini-nano-multimodal-input
+
+Change the setting to Enabled and restart Chrome.
+
+This is the documented setup for the Firebase Web hybrid inference guide. 
+
+Firebase
+
+Step 4.3 — Check local model availability
+Open a new Chrome tab, press F12, select Console and execute:
+
+await LanguageModel.availability();
+
+Possible results include:
+
+Result
+
+Meaning
+
+available
+
+Local model is ready
+
+downloadable
+
+Model can be downloaded
+
+downloading
+
+Model download is underway
+
+unavailable
+
+Current environment cannot provide the model
+
+If the result is downloadable, initiate the model download:
+
+await LanguageModel.create({
+  monitor(monitor) {
+    monitor.addEventListener("downloadprogress", event => {
+      console.log(
+        `Model download: ${Math.round(event.loaded * 100)}%`
+      );
+    });
+  }
+});
+
+Wait until the model is available.
+
+Important
+
+Do not confuse the Chrome Prompt API diagnostic with our actual Firebase AI Logic implementation.
+
+We use Chrome's API here to check and prepare the local model. The actual FieldOps AI inference requests will be made through Firebase AI Logic.
+
+If unavailable persists, we investigate hardware, browser configuration and model availability before proceeding. We will not substitute cloud inference and call it local inference.
+
+5. Create the application in Antigravity
+Open Google Antigravity and create a new workspace.
+
+Use the folder:
+
+fieldops-ai
+
+Open its integrated terminal.
+
+Step 5.1 — Verify your development tools
+Run these commands in PowerShell:
+
+node --version
+npm --version
+git --version
+
+If Node.js or Git is missing, install:
+
+Node.js LTS
+
+Git for Windows
+
+I recommend Node.js 22 LTS.
+
+Step 5.2 — Create the React application
+Run:
+
+npm create vite@latest fieldops-ai -- --template react-ts
+
+cd fieldops-ai
+
+npm install
+
+npm install firebase zod
+
+npm run dev
+
+Open the localhost address displayed in the terminal, normally:
+
+http://localhost:5173
+
+You should see the default Vite React application.
+
+Step 5.3 — Install development dependencies
+Stop the development server with Ctrl+C, then run:
+
+npm install -D vitest @testing-library/react @testing-library/jest-dom jsdom
+
+We will use these for subsequent unit and component tests.
+
+6. Configure Firebase in the application
+Create a file named .env.local in the project root.
+
+Populate it with the Firebase configuration copied from your console:
+
+VITE_FIREBASE_API_KEY=YOUR_API_KEY
+VITE_FIREBASE_AUTH_DOMAIN=YOUR_AUTH_DOMAIN
+VITE_FIREBASE_PROJECT_ID=YOUR_PROJECT_ID
+VITE_FIREBASE_STORAGE_BUCKET=YOUR_STORAGE_BUCKET
+VITE_FIREBASE_MESSAGING_SENDER_ID=YOUR_SENDER_ID
+VITE_FIREBASE_APP_ID=YOUR_APP_ID
+
+VITE_RECAPTCHA_ENTERPRISE_SITE_KEY=YOUR_DEV_SITE_KEY
+The reCAPTCHA Enterprise key should be configured for your development environment. Use a separate key for production.
+
+Make sure .env.local is ignored by Git.
+
+6.1 Firebase initialisation
+Create:
+
+src/lib/firebase.ts
+
+
+import { initializeApp } from "firebase/app";
+import {
+  initializeAppCheck,
+  ReCaptchaEnterpriseProvider,
+} from "firebase/app-check";
+import {
+  getAI,
+  GoogleAIBackend,
+  getGenerativeModel,
+  InferenceMode,
+} from "firebase/ai";
+
+const requiredEnv = {
+  apiKey: import.meta.env.VITE_FIREBASE_API_KEY,
+  authDomain: import.meta.env.VITE_FIREBASE_AUTH_DOMAIN,
+  projectId: import.meta.env.VITE_FIREBASE_PROJECT_ID,
+  storageBucket: import.meta.env.VITE_FIREBASE_STORAGE_BUCKET,
+  messagingSenderId: import.meta.env.VITE_FIREBASE_MESSAGING_SENDER_ID,
+  appId: import.meta.env.VITE_FIREBASE_APP_ID,
+  recaptchaSiteKey:
+    import.meta.env.VITE_RECAPTCHA_ENTERPRISE_SITE_KEY,
+};
+
+for (const [key, value] of Object.entries(requiredEnv)) {
+  if (!value) {
+    throw new Error(`Missing Firebase configuration: ${key}`);
+  }
+}
+
+export const firebaseApp = initializeApp({
+  apiKey: requiredEnv.apiKey,
+  authDomain: requiredEnv.authDomain,
+  projectId: requiredEnv.projectId,
+  storageBucket: requiredEnv.storageBucket,
+  messagingSenderId: requiredEnv.messagingSenderId,
+  appId: requiredEnv.appId,
+});
+
+// Development-only App Check debug mode.
+// Never enable this in a production build.
+if (import.meta.env.DEV) {
+  (
+    self as typeof self & {
+      FIREBASE_APPCHECK_DEBUG_TOKEN?: boolean;
+    }
+  ).FIREBASE_APPCHECK_DEBUG_TOKEN = true;
+}
+
+export const appCheck = initializeAppCheck(firebaseApp, {
+  provider: new ReCaptchaEnterpriseProvider(
+    requiredEnv.recaptchaSiteKey
+  ),
+  isTokenAutoRefreshEnabled: true,
+});
+
+// Firebase AI Logic uses the Gemini Developer API.
+export const ai = getAI(firebaseApp, {
+  backend: new GoogleAIBackend(),
+});
+
+const cloudModelName = "gemini-3.8-flash";
+
+// Strict local inference: never fall back to cloud.
+export const localOnlyModel = getGenerativeModel(ai, {
+  mode: InferenceMode.ONLY_ON_DEVICE,
+  inCloudParams: {
+    model: cloudModelName,
+  },
+});
+
+// Hybrid inference: prefer local, fall back to cloud.
+export const hybridModel = getGenerativeModel(ai, {
+  mode: InferenceMode.PREFER_ON_DEVICE,
+  inCloudParams: {
+    model: cloudModelName,
+  },
+});
+
+// Strict cloud inference.
+export const cloudOnlyModel = getGenerativeModel(ai, {
+  mode: InferenceMode.ONLY_IN_CLOUD,
+  inCloudParams: {
+    model: cloudModelName,
+  },
+});
+
+The cloud model identifier is based on Firebase's current supported-model documentation. 
+
+Firebase
++1
+
+Important: The debug token setting must be applied before App Check is initialized. The Enterprise provider is still configured in this example; the registered debug token is used for local development.
+
+7. Implement the hybrid inference service
+Create:
+
+src/services/ai/hybrid-inference.ts
+
+This is the heart of our proof of concept.
+
+
+import {
+  localOnlyModel,
+  hybridModel,
+  cloudOnlyModel,
+} from "../../lib/firebase";
+
+export type InferenceSource =
+  | "ON_DEVICE"
+  | "IN_CLOUD"
+  | "FORCED_ON_DEVICE"
+  | "FORCED_IN_CLOUD";
+
+export interface InferenceResult {
+  text: string;
+  source: InferenceSource;
+  durationMs: number;
+  task: string;
+  timestamp: string;
+}
+
+const inspectionPrompt = `
+You are FieldOps AI, an assistant supporting solar field technicians.
+
+Analyse the following field observation and provide:
+1. A concise summary.
+2. Missing information that should be collected.
+3. A preliminary inspection checklist.
+4. Appropriate safety precautions.
+
+Do not claim a confirmed electrical diagnosis.
+Do not instruct users to work on live electrical equipment.
+Escalate dangerous conditions to qualified personnel.
+
+Field observation:
+`;
+
+export async function prepareLocalModel(
+  onProgress?: (progress: number) => void
+): Promise<void> {
+  await Promise.all([
+    localOnlyModel.initializeDeviceModel(onProgress),
+    hybridModel.initializeDeviceModel(onProgress),
+  ]);
+}
+
+export async function runLocalInference(
+  observation: string
+): Promise<InferenceResult> {
+  const started = performance.now();
+
+  const result = await localOnlyModel.generateContent(
+    inspectionPrompt + observation
+  );
+
+  const response = result.response;
+
+  return {
+    text: response.text(),
+    source: "FORCED_ON_DEVICE",
+    durationMs: Math.round(performance.now() - started),
+    task: "Inspection structuring",
+    timestamp: new Date().toISOString(),
+  };
+}
+
+export async function runHybridInference(
+  observation: string
+): Promise<InferenceResult> {
+  const started = performance.now();
+
+  const result = await hybridModel.generateContent(
+    inspectionPrompt + observation
+  );
+
+  const response = result.response;
+  const source = response.inferenceSource;
+
+  if (source !== "ON_DEVICE" && source !== "IN_CLOUD") {
+    throw new Error(
+      "Firebase did not return a recognised inference source."
+    );
+  }
+
+  return {
+    text: response.text(),
+    source,
+    durationMs: Math.round(performance.now() - started),
+    task: "Hybrid inspection analysis",
+    timestamp: new Date().toISOString(),
+  };
+}
+
+export async function runCloudInference(
+  observation: string
+): Promise<InferenceResult> {
+  const started = performance.now();
+
+  const result = await cloudOnlyModel.generateContent(
+    inspectionPrompt + observation
+  );
+
+  const response = result.response;
+
+  return {
+    text: response.text(),
+    source: "FORCED_IN_CLOUD",
+    durationMs: Math.round(performance.now() - started),
+    task: "Cloud inspection analysis",
+    timestamp: new Date().toISOString(),
+  };
+}
+
+A distinction in this implementation is intentional:
+
+FORCED_ON_DEVICE means we used ONLY_ON_DEVICE, which prohibits cloud fallback.
+
+FORCED_IN_CLOUD means we used ONLY_IN_CLOUD.
+
+ON_DEVICE and IN_CLOUD are the actual inferenceSource values returned by Firebase for hybrid requests.
+
+We will preserve that distinction in the eventual judging dashboard.
+
+The Firebase documentation explicitly provides inferenceSource for hybrid requests. 
+
+Firebase
+
+8. Build the initial test interface
+We need a simple interface to execute the three inference paths.
+
+Create a screen with:
+
+FieldOps AI
+Hybrid Engine · Technology Preview
+
+POC design
+Local model preparation
+
+Prepare the Chrome on-device model before running local inference.
+
+Model readiness
+
+Not yet verified
+Actual availability will be determined by Chrome and Firebase.
+
+Sample inspection observation
+
+The inverter shuts down after approximately 20 minutes. The battery indicator shows low voltage. The technician has not yet recorded the battery terminal voltage or inverter error code.
+
+The following is the intended POC interaction, not a live connected application.
+
+Local only
+
+Hybrid
+
+Cloud only
+
+Actual buttons, loading indicators and result panels will be implemented in Antigravity.
+The interface should include:
+
+Prepare local model button.
+
+Text input for inspection observations.
+
+Local-only test button.
+
+Hybrid test button.
+
+Cloud-only test button.
+
+Actual execution source.
+
+Response text.
+
+Processing duration.
+
+Error details.
+
+The interface must not show a successful result until Firebase returns one.
+
+9. Exact Antigravity implementation instruction
+I want you to use Antigravity as our implementation agent, but we need to constrain it carefully.
+
+Copy the following instruction into Antigravity after creating the project and obtaining the Firebase configuration.
+
+FIELDOPS AI — HYBRID INFERENCE PROOF OF CONCEPT
+Act as a senior Firebase AI Logic engineer, software architect and QA engineer.
+
+We are building the first independently testable technical foundation of FieldOps AI for BuildHybridAI 2026.
+
+Environment
+Windows 11
+
+Chrome Desktop 157+
+
+Google Antigravity
+
+React
+
+Vite
+
+TypeScript
+
+Firebase JavaScript SDK
+
+Firebase AI Logic Hybrid Inference
+
+Gemini Developer API
+
+Chrome Prompt API
+
+Objective
+Implement a working hybrid inference proof of concept demonstrating:
+
+Firebase AI Logic initialisation.
+
+Actual on-device AI inference.
+
+Actual cloud AI inference.
+
+Hybrid inference using PREFER_ON_DEVICE.
+
+Actual inference-source reporting.
+
+Local model initialisation and download progress.
+
+Strict local execution with ONLY_ON_DEVICE.
+
+Strict cloud execution with ONLY_IN_CLOUD.
+
+Proper error handling.
+
+A clean, bright FieldOps AI test interface.
+
+Technical requirements
+Use the current Firebase JavaScript SDK. Hybrid inference requires version 12.5.0 or later.
+
+Use the Firebase AI Logic modular APIs:
+
+getAI
+
+GoogleAIBackend
+
+getGenerativeModel
+
+InferenceMode
+
+Use Gemini Developer API as the cloud backend.
+
+Use gemini-3.8-flash as the cloud model.
+
+Configure three distinct model instances:
+
+ONLY_ON_DEVICE
+
+PREFER_ON_DEVICE
+
+ONLY_IN_CLOUD
+
+Call initializeDeviceModel() after a user interaction and before local inference. Display download progress.
+
+Use the SDK's actual response.inferenceSource property for hybrid inference. Never infer the source from browser connectivity or the configured mode.
+
+App Check
+Implement Firebase App Check before making AI requests.
+
+Support a development-only debug token.
+
+Do not expose debug tokens in source control.
+
+Do not disable App Check to make requests succeed.
+
+User interface
+Create a professional, light-theme technical dashboard with:
+
+FieldOps AI branding.
+
+Model readiness.
+
+Browser compatibility.
+
+Inspection observation input.
+
+Prepare local model action.
+
+Local inference action.
+
+Hybrid inference action.
+
+Cloud inference action.
+
+Execution result panel.
+
+Inference source indicator.
+
+Processing duration.
+
+Error messages.
+
+Execution history.
+
+Testing requirements
+Create automated tests for:
+
+Inference result validation.
+
+Error handling.
+
+Source classification.
+
+Model readiness states.
+
+Invalid or empty input.
+
+Do not use mocks as evidence of actual Firebase AI Logic inference.
+
+Add a manual verification document for:
+
+Local model preparation.
+
+Successful local inference.
+
+Successful cloud inference.
+
+Hybrid execution source.
+
+Offline local inference.
+
+Safety
+The model must not provide definitive electrical fault diagnoses from incomplete observations.
+
+It must not recommend live electrical work.
+
+It must clearly distinguish technician observations from AI-generated suggestions.
+
+Engineering restrictions
+Do not hardcode Firebase credentials.
+
+Do not place service-account keys in frontend code.
+
+Do not use a direct Gemini API key.
+
+Do not replace Firebase AI Logic with a different AI provider.
+
+Do not fabricate successful inference results.
+
+Do not mark tests as passed without execution.
+
+Do not claim local inference without verifying the actual execution source or strict local-only execution.
+
+Do not implement unrelated application modules yet.
+
+Required output
+Complete source code.
+
+Updated package.json.
+
+Environment example file.
+
+README setup instructions.
+
+Hybrid inference architecture document.
+
+Unit tests.
+
+Manual test checklist.
+
+Clear list of unverified dependencies and configuration requirements.
+
+First inspect the existing project. Then implement the proof of concept without unnecessarily changing the project architecture.
+
+10. Test and acceptance plan
+We will not move into the full FieldOps application until these tests have been completed.
+
+Test
+
+Expected result
+
+Evidence
+
+Firebase initialisation
+
+Successful
+
+Console and application
+
+App Check
+
+Valid debug token
+
+Firebase App Check
+
+Local model preparation
+
+Model available
+
+Download/readiness state
+
+Local-only inference
+
+Successful
+
+Strict local-only request
+
+Cloud-only inference
+
+Successful
+
+Strict cloud-only request
+
+Hybrid inference
+
+Successful
+
+SDK inferenceSource
+
+Offline local inference
+
+Successful
+
+Network disconnected
+
+Offline cloud inference
+
+Expected failure
+
+Error handling
+
+Invalid input
+
+Rejected
+
+Validation test
+
+The most important experiment
+Competition-critical experiment
+Can FieldOps AI genuinely operate offline?
+
+Open the application while connected to the internet.
+
+Prepare the local model.
+
+Execute a successful local AI request.
+
+Keep the application open.
+
+Disconnect the internet.
+
+Run another ONLY_ON_DEVICE inference request.
+
+Confirm that it succeeds.
+
+Reconnect the internet.
+
+Execute a cloud-only request.
+
+Confirm the cloud result.
+
+This is the actual test we need to record for our competition demonstration.
+
+11. GitHub repository setup
+Once the local project is created, create a new public repository:
+
+Create GitHub repository
+Use:
+
+Setting
+
+Value
+
+Repository
+
+fieldops-ai
+
+Owner
+
+gsimeon
+
+Visibility
+
+Public
+
+Licence
+
+Apache-2.0
+
+Description
+
+Offline-first hybrid AI field service assistant for solar technicians
+
+Do not commit .env.local or App Check debug tokens.
+
+After creating the repository, run:
+
+git init
+
+git add .
+
+git commit -m "chore: initialise FieldOps AI hybrid inference POC"
+
+git branch -M main
+
+git remote add origin https://github.com/gsimeon/fieldops-ai.git
+
+git push -u origin main
+
+Only run the push commands after confirming that the GitHub repository exists and your GitHub authentication is working.
+
+12. Our implementation gates
+FieldOps AI engineering tracker
+Completion
+
+0/10
+
+Firebase project created
+
+Project and Gemini Developer API configured.
+
+
+Web application registered
+
+Firebase configuration obtained.
+
+
+App Check configured
+
+Development debug token registered.
+
+
+Chrome local model available
+
+Prompt API model readiness verified.
+
+
+React/Vite project running
+
+Application loads on localhost.
+
+
+Local-only inference verified
+
+Real Firebase AI Logic local request.
+
+
+Cloud inference verified
+
+Real cloud model request.
+
+
+Hybrid source verified
+
+Actual inferenceSource captured.
+
+
+Offline inference verified
+
+Successful local request with network disconnected.
+
+
+Public repository created
+
+Source and Apache-2.0 licence published.
+
+This is a working checklist for our conversation, not a verified report of your computer or Firebase project.
+
+13. What I need from you now
+Let's complete the Firebase setup first.
+
+Please create the Firebase project and register the web application. Then send me:
+
+Your Firebase project ID.
+
+Confirmation that AI Logic is configured with Gemini Developer API.
+
+Confirmation that you have downloaded the Firebase web configuration.
+
+The result of await LanguageModel.availability() in Chrome.
+
+Do not paste your App Check debug token, service-account credentials or private keys here. You can share the Firebase web configuration if necessary, but the project ID and setup confirmations are enough for the next step.
+
+Once you provide those results, we will troubleshoot any environment issues and proceed to the actual implementation and testing of the Hybrid Engine.
+
+Our immediate objective is simple: prove that Firebase AI Logic can genuinely run FieldOps AI on-device and in the cloud before we build the rest of the product.
+

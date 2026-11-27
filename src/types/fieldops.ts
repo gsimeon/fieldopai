@@ -1,0 +1,216 @@
+export type UserRole = 'technician' | 'supervisor';
+
+export type EquipmentCategory =
+  | 'Inverter'
+  | 'Battery Bank'
+  | 'PV Array'
+  | 'Charge Controller'
+  | 'Distribution Board'
+  | 'Other';
+
+export type InspectionStatus = 'draft' | 'submitted' | 'under_review' | 'approved';
+
+export type SyncState = 'synced' | 'pending_sync' | 'sync_failed' | 'local_only';
+
+export type WorkOrderPriority = 'Low' | 'Medium' | 'High' | 'Critical';
+
+export type WorkOrderStatus =
+  | 'Draft'
+  | 'Submitted'
+  | 'Under Review'
+  | 'In Progress'
+  | 'Resolved'
+  | 'Closed';
+
+export type ConfiguredInferenceMode =
+  | 'ONLY_ON_DEVICE'
+  | 'PREFER_ON_DEVICE'
+  | 'ONLY_IN_CLOUD';
+
+export type VerifiedInferenceSource =
+  | 'NONE'
+  | 'ON_DEVICE'
+  | 'IN_CLOUD'
+  | 'FORCED_ON_DEVICE'
+  | 'FORCED_IN_CLOUD'
+  | 'FAILED';
+
+export type AITaskType =
+  | 'structure_notes'
+  | 'identify_missing'
+  | 'generate_checklist'
+  | 'cloud_analysis'
+  | 'maintenance_report'
+  | 'poc_workbench';
+
+export interface StructuredAIOutput {
+  summary: string;
+  equipmentClassification: string;
+  priorityAssessment: WorkOrderPriority;
+  potentialFaultCategories: string[];
+  missingInformation: string[];
+  inspectionChecklist: string[];
+  requiredToolsAndParts: string[];
+  safetyPrecautions: string[];
+  escalationRecommendation: string;
+  confidenceLimitations: string;
+  photoFindings: string;
+}
+
+export interface AIResultRecord {
+  id: string;
+  task: AITaskType;
+  taskLabel: string;
+  configuredMode: ConfiguredInferenceMode;
+  actualSource: Exclude<VerifiedInferenceSource, 'NONE' | 'FAILED'>;
+  modelLabel: string;
+  durationMs: number;
+  timestamp: string;
+  output: StructuredAIOutput;
+  savedToInspection: boolean;
+  technicianEdited: boolean;
+}
+
+export interface InspectionPhoto {
+  id: string;
+  dataUrl: string;
+  mimeType: string;
+  caption: string;
+  capturedAt: string;
+}
+
+export interface InspectionRecord {
+  id: string;
+  reference: string;
+  ownerId: string;
+  orgName: string;
+  customerName: string;
+  siteName: string;
+  siteLocation: string;
+  inspectionDate: string;
+  assignedTechnician: string;
+  equipmentCategory: EquipmentCategory;
+  manufacturer: string;
+  model: string;
+  serialNumber: string;
+  installationDate: string;
+  problemDescription: string;
+  dateFirstObserved: string;
+  operatingConditions: string;
+  errorCodes: string;
+  observedSymptoms: string;
+  measurements: string;
+  actionsPerformed: string;
+  additionalNotes: string;
+  photos: InspectionPhoto[];
+  status: InspectionStatus;
+  syncState: SyncState;
+  syncError?: string;
+  aiResults: AIResultRecord[];
+  aiSummary: string;
+  lastInferenceSource: Exclude<VerifiedInferenceSource, 'FAILED'>;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface WorkOrderRecord {
+  id: string;
+  reference: string;
+  inspectionId: string;
+  ownerId: string;
+  orgName: string;
+  equipmentSummary: string;
+  reportedFault: string;
+  assignedTechnician: string;
+  priority: WorkOrderPriority;
+  status: WorkOrderStatus;
+  recommendedSteps: string;
+  requiredParts: string;
+  supervisorNote: string;
+  reviewedBy: string;
+  syncState: SyncState;
+  syncError?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface EquipmentRecord {
+  id: string;
+  ownerId: string;
+  orgName: string;
+  category: EquipmentCategory;
+  manufacturer: string;
+  model: string;
+  serialNumber: string;
+  siteName: string;
+  siteLocation: string;
+  customerName: string;
+  installationDate: string;
+  status: 'Operational' | 'Needs Inspection' | 'Fault Reported' | 'Decommissioned';
+  syncState: SyncState;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface InferenceLogEntry {
+  id: string;
+  ownerId: string;
+  inspectionId: string;
+  inspectionReference: string;
+  task: AITaskType;
+  taskLabel: string;
+  configuredMode: ConfiguredInferenceMode;
+  actualSource: VerifiedInferenceSource;
+  modelLabel: string;
+  status: 'completed' | 'failed';
+  durationMs: number;
+  errorMessage: string;
+  timestamp: string;
+  syncedToCloud: boolean;
+}
+
+export interface SyncQueueItem {
+  id: string;
+  entityType: 'inspection' | 'work_order' | 'equipment' | 'inference_log';
+  entityId: string;
+  reference: string;
+  operation: 'upsert';
+  attempts: number;
+  lastError?: string;
+  queuedAt: string;
+}
+
+export type LocalModelAvailability =
+  | 'checking'
+  | 'available'
+  | 'downloadable'
+  | 'downloading'
+  | 'unavailable'
+  | 'unsupported_browser';
+
+export interface EnvironmentReadiness {
+  browserName: string;
+  chromeVersion: number | null;
+  meetsChromeMinimum: boolean;
+  localAvailability: LocalModelAvailability;
+  localDownloadProgress: number | null;
+  localDetail: string;
+  cloudApiReachable: boolean;
+  cloudModelName: string;
+  cloudDetail: string;
+  firebaseConnected: boolean;
+  firebaseProjectId: string;
+  navigatorOnline: boolean;
+  offlineOverride: boolean;
+  effectiveOnline: boolean;
+  lastCheckedAt: string;
+}
+
+export interface UserProfileRecord {
+  uid: string;
+  displayName: string;
+  email: string;
+  orgName: string;
+  role: UserRole;
+  isAuthenticated: boolean;
+}

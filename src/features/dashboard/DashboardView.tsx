@@ -1,0 +1,486 @@
+import { useState } from 'react';
+import {
+  ArrowRight,
+  Camera,
+  Cloud,
+  Cpu,
+  Download,
+  Plus,
+  RefreshCw,
+} from 'lucide-react';
+import { useFieldOps } from '../../context/FieldOpsContext';
+import type { InspectionPhoto } from '../../types/fieldops';
+import {
+  formatShortTimestamp,
+  InferenceSourceLabel,
+  InspectionStatusLabel,
+  PriorityLabel,
+  SyncStateLabel,
+  WorkOrderStatusLabel,
+} from '../../components/common/StatusIndicators';
+import type { NavSection } from '../../components/layout/AppShell';
+import { QuickScanModal } from '../inspections/QuickScanModal';
+
+interface DashboardViewProps {
+  onNavigate: (section: NavSection) => void;
+  onOpenInspection: (inspectionId: string) => void;
+  onQuickScanToForm: (photo: InspectionPhoto) => void;
+}
+
+export function DashboardView({
+  onNavigate,
+  onOpenInspection,
+  onQuickScanToForm,
+}: DashboardViewProps) {
+  const {
+    user,
+    inspections,
+    workOrders,
+    inferenceLogs,
+    syncQueue,
+    readiness,
+    lastSyncedAt,
+    isSyncing,
+    isPreparingLocalModel,
+    prepareLocalAIModel,
+    triggerSyncNow,
+  } = useFieldOps();
+
+  const [showQuickScan, setShowQuickScan] = useState(false);
+
+  const openWorkOrders = workOrders.filter(
+    (w) => w.status !== 'Closed' && w.status !== 'Resolved'
+  );
+  const awaitingReview = inspections.filter(
+    (i) => i.status === 'submitted' || i.status === 'under_review'
+  );
+
+  const localCallsCount = inferenceLogs.filter(
+    (l) => l.actualSource === 'ON_DEVICE' || l.actualSource === 'FORCED_ON_DEVICE'
+  ).length;
+  const cloudCallsCount = inferenceLogs.filter(
+    (l) => l.actualSource === 'IN_CLOUD' || l.actualSource === 'FORCED_IN_CLOUD'
+  ).length;
+
+  const greeting = (() => {
+    const h = new Date().getHours();
+    if (h < 12) return 'Good morning';
+    if (h < 18) return 'Good afternoon';
+    return 'Good evening';
+  })();
+
+  return (
+    <div className="space-y-8">
+      {/* Header Row */}
+      <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4">
+        <div>
+          <h1 className="text-2xl font-bold tracking-tight text-slate-900">
+            {greeting}, {user.displayName.split(' ')[0]}
+          </h1>
+          <p className="text-sm text-slate-600 mt-1">
+            Here is your field operations overview for {user.orgName}.
+          </p>
+        </div>
+        <div className="flex flex-wrap items-center gap-2.5 shrink-0">
+          <button
+            type="button"
+            onClick={() => setShowQuickScan(true)}
+            className="inline-flex items-center gap-2 px-4 py-2 text-xs font-semibold text-white bg-[#0F766E] hover:bg-teal-800 rounded-lg transition-colors whitespace-nowrap"
+          >
+            <Camera className="w-4 h-4" />
+            Quick Scan
+          </button>
+          <button
+            type="button"
+            onClick={() => onNavigate('hybrid_control')}
+            className="inline-flex items-center gap-2 px-4 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-200 hover:bg-slate-50 rounded-lg transition-colors whitespace-nowrap"
+          >
+            <Cpu className="w-4 h-4 text-[#0F766E]" />
+            Hybrid Control Centre
+          </button>
+          <button
+            type="button"
+            onClick={() => onNavigate('new_inspection')}
+            className="inline-flex items-center gap-2 px-4 py-2 text-xs font-semibold text-white bg-[#2563EB] hover:bg-[#1D4ED8] rounded-lg transition-colors whitespace-nowrap"
+          >
+            <Plus className="w-4 h-4" />
+            New Inspection
+          </button>
+        </div>
+      </div>
+
+      {showQuickScan && (
+        <QuickScanModal
+          onClose={() => setShowQuickScan(false)}
+          onContinueToForm={(photo) => {
+            setShowQuickScan(false);
+            onQuickScanToForm(photo);
+          }}
+          onQuickSaved={(inspectionId) => {
+            setShowQuickScan(false);
+            onOpenInspection(inspectionId);
+          }}
+        />
+      )}
+
+      {/* 4-Column Operational Summary KPI Strip */}
+      <section aria-label="Operational Summary" className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+        <div className="bg-white border border-slate-200 rounded-xl p-5">
+          <p className="text-xs font-medium text-slate-500">Total Inspections</p>
+          <p className="text-3xl font-bold font-mono tabular-nums text-slate-900 mt-2">
+            {inspections.length}
+          </p>
+          <p className="text-xs text-slate-500 mt-2">
+            Stored locally in IndexedDB · {inspections.filter((i) => i.syncState === 'synced').length} synced
+          </p>
+        </div>
+
+        <div className="bg-white border border-slate-200 rounded-xl p-5">
+          <p className="text-xs font-medium text-slate-500">Open Work Orders</p>
+          <p className="text-3xl font-bold font-mono tabular-nums text-slate-900 mt-2">
+            {openWorkOrders.length}
+          </p>
+          <p className="text-xs text-slate-500 mt-2">
+            {workOrders.filter((w) => w.priority === 'High' || w.priority === 'Critical').length} high or critical priority
+          </p>
+        </div>
+
+        <div className="bg-white border border-slate-200 rounded-xl p-5">
+          <p className="text-xs font-medium text-slate-500">Pending Sync</p>
+          <p
+            className={`text-3xl font-bold font-mono tabular-nums mt-2 ${
+              syncQueue.length > 0 ? 'text-amber-700' : 'text-emerald-700'
+            }`}
+          >
+            {syncQueue.length}
+          </p>
+          <p className="text-xs text-slate-500 mt-2">
+            {lastSyncedAt
+              ? `Last sync ${formatShortTimestamp(lastSyncedAt)}`
+              : 'Local records queued for Firestore'}
+          </p>
+        </div>
+
+        <div className="bg-white border border-slate-200 rounded-xl p-5">
+          <p className="text-xs font-medium text-slate-500">Awaiting Review</p>
+          <p className="text-3xl font-bold font-mono tabular-nums text-slate-900 mt-2">
+            {awaitingReview.length}
+          </p>
+          <p className="text-xs text-slate-500 mt-2">
+            Submitted inspections pending supervisor sign-off
+          </p>
+        </div>
+      </section>
+
+      {/* Primary Operational Grid: Recent Inspections + Live AI Readiness */}
+      <div className="grid grid-cols-1 xl:grid-cols-3 gap-6 items-start">
+        {/* Recent Inspections Table */}
+        <section className="xl:col-span-2 bg-white border border-slate-200 rounded-xl overflow-hidden">
+          <div className="px-6 py-4 border-b border-slate-200 flex items-center justify-between gap-4">
+            <div>
+              <h2 className="text-base font-semibold text-slate-900">Recent Inspections</h2>
+              <p className="text-xs text-slate-500 mt-0.5">
+                Inspect, capture offline, run hybrid AI analysis, and generate service reports
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => onNavigate('inspections')}
+              className="inline-flex items-center gap-1 text-xs font-medium text-[#2563EB] hover:text-[#1D4ED8] whitespace-nowrap"
+            >
+              View all
+              <ArrowRight className="w-3.5 h-3.5" />
+            </button>
+          </div>
+
+          {inspections.length === 0 ? (
+            <div className="p-8 text-center">
+              <p className="text-sm text-slate-600">No field inspections recorded yet.</p>
+              <button
+                type="button"
+                onClick={() => onNavigate('new_inspection')}
+                className="mt-4 inline-flex items-center gap-2 px-4 py-2 text-xs font-semibold text-white bg-[#2563EB] hover:bg-[#1D4ED8] rounded-lg"
+              >
+                <Plus className="w-4 h-4" />
+                Record First Inspection
+              </button>
+            </div>
+          ) : (
+            <div className="overflow-x-auto">
+              <table className="w-full text-left border-collapse">
+                <thead>
+                  <tr className="border-b border-slate-200 bg-slate-50/70 text-xs font-medium text-slate-500">
+                    <th className="py-3 px-6">Reference</th>
+                    <th className="py-3 px-4">Equipment &amp; Site</th>
+                    <th className="py-3 px-4">Technician</th>
+                    <th className="py-3 px-4">Status</th>
+                    <th className="py-3 px-4">Sync</th>
+                    <th className="py-3 px-6 text-right">Action</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100 text-sm">
+                  {inspections.slice(0, 6).map((item) => (
+                    <tr
+                      key={item.id}
+                      className="hover:bg-slate-50/80 transition-colors"
+                    >
+                      <td className="py-3.5 px-6 font-mono text-xs font-semibold text-slate-900 whitespace-nowrap">
+                        {item.reference}
+                        <div className="text-[11px] font-normal text-slate-400 mt-0.5 tabular-nums">
+                          {item.inspectionDate}
+                        </div>
+                      </td>
+                      <td className="py-3.5 px-4">
+                        <p className="font-medium text-slate-900 text-sm">
+                          {item.equipmentCategory} — {item.model || item.manufacturer}
+                        </p>
+                        <p className="text-xs text-slate-500 mt-0.5">
+                          {item.customerName} · {item.siteName}
+                        </p>
+                      </td>
+                      <td className="py-3.5 px-4 text-xs text-slate-600 whitespace-nowrap">
+                        {item.assignedTechnician}
+                      </td>
+                      <td className="py-3.5 px-4">
+                        <InspectionStatusLabel status={item.status} />
+                      </td>
+                      <td className="py-3.5 px-4">
+                        <SyncStateLabel state={item.syncState} />
+                      </td>
+                      <td className="py-3.5 px-6 text-right whitespace-nowrap">
+                        <button
+                          type="button"
+                          onClick={() => onOpenInspection(item.id)}
+                          className="text-xs font-semibold text-[#2563EB] hover:text-[#1D4ED8]"
+                        >
+                          Inspect &amp; AI
+                        </button>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </section>
+
+        {/* Live Hybrid AI Readiness & Recent Activity Panel */}
+        <section className="bg-white border border-slate-200 rounded-xl p-6 space-y-5">
+          <div className="flex items-center justify-between">
+            <h2 className="text-base font-semibold text-slate-900">Hybrid AI Readiness</h2>
+            <button
+              type="button"
+              onClick={() => onNavigate('hybrid_control')}
+              className="text-xs font-medium text-[#2563EB] hover:text-[#1D4ED8]"
+            >
+              Diagnostics
+            </button>
+          </div>
+
+          <div className="space-y-4 text-sm">
+            {/* On-Device AI Status */}
+            <div className="pb-4 border-b border-slate-100">
+              <div className="flex items-center justify-between gap-2">
+                <span className="inline-flex items-center gap-2 font-medium text-slate-900">
+                  <Cpu className="w-4 h-4 text-[#0F766E]" />
+                  On-Device Chrome AI
+                </span>
+                <span
+                  className={`font-mono text-xs font-semibold ${
+                    readiness.localAvailability === 'available'
+                      ? 'text-[#0F766E]'
+                      : readiness.localAvailability === 'downloadable'
+                        ? 'text-blue-700'
+                        : 'text-amber-700'
+                  }`}
+                >
+                  {readiness.localAvailability.replace('_', ' ')}
+                </span>
+              </div>
+              <p className="text-xs text-slate-500 mt-1.5 leading-relaxed">
+                {readiness.localDetail}
+              </p>
+              {(readiness.localAvailability === 'downloadable' ||
+                readiness.localAvailability === 'available') && (
+                <button
+                  type="button"
+                  disabled={isPreparingLocalModel}
+                  onClick={() => prepareLocalAIModel()}
+                  className="mt-3 inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-[#0F766E] bg-teal-50 hover:bg-teal-100 rounded-lg transition-colors disabled:opacity-50"
+                >
+                  <Download className="w-3.5 h-3.5" />
+                  {isPreparingLocalModel
+                    ? `Preparing (${readiness.localDownloadProgress ?? 0}%)`
+                    : readiness.localAvailability === 'available'
+                      ? 'Verify Local Model'
+                      : 'Prepare Local Model'}
+                </button>
+              )}
+            </div>
+
+            {/* Cloud AI Status */}
+            <div className="pb-4 border-b border-slate-100">
+              <div className="flex items-center justify-between gap-2">
+                <span className="inline-flex items-center gap-2 font-medium text-slate-900">
+                  <Cloud className="w-4 h-4 text-[#2563EB]" />
+                  Cloud Gemini API
+                </span>
+                <span
+                  className={`font-mono text-xs font-semibold ${
+                    readiness.cloudApiReachable && readiness.effectiveOnline
+                      ? 'text-emerald-700'
+                      : 'text-amber-700'
+                  }`}
+                >
+                  {readiness.cloudApiReachable && readiness.effectiveOnline
+                    ? readiness.cloudModelName
+                    : 'Offline / Standby'}
+                </span>
+              </div>
+              <p className="text-xs text-slate-500 mt-1.5 leading-relaxed">
+                {readiness.cloudDetail}
+              </p>
+            </div>
+
+            {/* Real Recorded Inference Operations */}
+            <div className="pb-4 border-b border-slate-100">
+              <p className="text-xs font-medium text-slate-500 mb-2">
+                Recorded Inference Operations (Verified)
+              </p>
+              <div className="grid grid-cols-2 gap-3">
+                <div className="bg-slate-50 rounded-lg p-3">
+                  <p className="text-xs text-slate-500">On-Device</p>
+                  <p className="text-xl font-bold font-mono tabular-nums text-[#0F766E] mt-0.5">
+                    {localCallsCount}
+                  </p>
+                </div>
+                <div className="bg-slate-50 rounded-lg p-3">
+                  <p className="text-xs text-slate-500">Cloud</p>
+                  <p className="text-xl font-bold font-mono tabular-nums text-[#2563EB] mt-0.5">
+                    {cloudCallsCount}
+                  </p>
+                </div>
+              </div>
+            </div>
+
+            {/* Recent Logged Execution */}
+            <div>
+              <p className="text-xs font-medium text-slate-500 mb-2">Latest Inference Event</p>
+              {inferenceLogs.length === 0 ? (
+                <p className="text-xs text-slate-500">
+                  No AI requests executed in this session yet. Open an inspection to run real local
+                  or cloud analysis.
+                </p>
+              ) : (
+                <div className="text-xs space-y-1">
+                  <div className="flex items-center justify-between">
+                    <span className="font-medium text-slate-900">{inferenceLogs[0].taskLabel}</span>
+                    <span className="font-mono tabular-nums text-slate-500">
+                      {inferenceLogs[0].durationMs} ms
+                    </span>
+                  </div>
+                  <div className="flex items-center justify-between">
+                    <InferenceSourceLabel source={inferenceLogs[0].actualSource} />
+                    <span className="text-slate-400 tabular-nums">
+                      {formatShortTimestamp(inferenceLogs[0].timestamp)}
+                    </span>
+                  </div>
+                </div>
+              )}
+            </div>
+
+            {/* Quick Sync Action */}
+            {syncQueue.length > 0 && (
+              <div className="pt-2">
+                <button
+                  type="button"
+                  disabled={isSyncing || !readiness.effectiveOnline}
+                  onClick={() => triggerSyncNow()}
+                  className="w-full inline-flex items-center justify-center gap-2 px-4 py-2 text-xs font-medium text-slate-700 bg-slate-50 hover:bg-slate-100 border border-slate-200 rounded-lg disabled:opacity-50"
+                >
+                  <RefreshCw className={`w-3.5 h-3.5 ${isSyncing ? 'animate-spin' : ''}`} />
+                  Sync {syncQueue.length} Queued Record{syncQueue.length === 1 ? '' : 's'}
+                </button>
+              </div>
+            )}
+          </div>
+        </section>
+      </div>
+
+      {/* Open Work Orders Summary */}
+      <section className="bg-white border border-slate-200 rounded-xl overflow-hidden">
+        <div className="px-6 py-4 border-b border-slate-200 flex items-center justify-between gap-4">
+          <div>
+            <h2 className="text-base font-semibold text-slate-900">Active Work Orders</h2>
+            <p className="text-xs text-slate-500 mt-0.5">
+              Work orders requiring technician action or supervisor sign-off
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={() => onNavigate('work_orders')}
+            className="inline-flex items-center gap-1 text-xs font-medium text-[#2563EB] hover:text-[#1D4ED8] whitespace-nowrap"
+          >
+            Manage work orders
+            <ArrowRight className="w-3.5 h-3.5" />
+          </button>
+        </div>
+        <div className="overflow-x-auto">
+          <table className="w-full text-left border-collapse">
+            <thead>
+              <tr className="border-b border-slate-200 bg-slate-50/70 text-xs font-medium text-slate-500">
+                <th className="py-3 px-6">Reference</th>
+                <th className="py-3 px-4">Equipment &amp; Fault</th>
+                <th className="py-3 px-4">Technician</th>
+                <th className="py-3 px-4">Priority</th>
+                <th className="py-3 px-4">Status</th>
+                <th className="py-3 px-6 text-right">Sync</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-slate-100 text-sm">
+              {openWorkOrders.length === 0 ? (
+                <tr>
+                  <td colSpan={6} className="py-8 text-center text-xs text-slate-500">
+                    No open work orders.
+                  </td>
+                </tr>
+              ) : (
+                openWorkOrders.slice(0, 5).map((wo) => (
+                  <tr
+                    key={wo.id}
+                    onClick={() => onNavigate('work_orders')}
+                    className="hover:bg-slate-50/80 cursor-pointer transition-colors"
+                  >
+                    <td className="py-3.5 px-6 font-mono text-xs font-semibold text-slate-900 whitespace-nowrap">
+                      {wo.reference}
+                    </td>
+                    <td className="py-3.5 px-4">
+                      <p className="font-medium text-slate-900">{wo.equipmentSummary}</p>
+                      <p className="text-xs text-slate-500 mt-0.5 line-clamp-1">
+                        {wo.reportedFault}
+                      </p>
+                    </td>
+                    <td className="py-3.5 px-4 text-xs text-slate-600 whitespace-nowrap">
+                      {wo.assignedTechnician}
+                    </td>
+                    <td className="py-3.5 px-4">
+                      <PriorityLabel priority={wo.priority} />
+                    </td>
+                    <td className="py-3.5 px-4">
+                      <WorkOrderStatusLabel status={wo.status} />
+                    </td>
+                    <td className="py-3.5 px-6 text-right">
+                      <span className="inline-flex justify-end">
+                        <SyncStateLabel state={wo.syncState} />
+                      </span>
+                    </td>
+                  </tr>
+                ))
+              )}
+            </tbody>
+          </table>
+        </div>
+      </section>
+    </div>
+  );
+}

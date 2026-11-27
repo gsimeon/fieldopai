@@ -1,0 +1,10 @@
+{
+  "name": "FieldOps AI",
+  "description": "Offline-first hybrid AI field service platform for solar installation and maintenance technicians, combining on-device Chrome AI and cloud Gemini intelligence with Firestore synchronisation.",
+  "requestFramePermissions": [
+    "camera"
+  ],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}
