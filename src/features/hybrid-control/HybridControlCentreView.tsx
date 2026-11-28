@@ -269,6 +269,15 @@ export function HybridControlCentreView() {
                       : readiness.appCheckStatus}
                 </span>
                 <p className="text-[11px] text-slate-500 mt-0.5">{readiness.appCheckDetail}</p>
+                {(readiness.appCheckStatus === 'unconfigured' ||
+                  readiness.appCheckStatus === 'error') && (
+                  <p className="mt-1.5 text-[11px] text-amber-900 bg-amber-50 border border-amber-200 rounded px-2 py-1 text-left">
+                    <strong>Production Setup Required:</strong> Configure{' '}
+                    <span className="font-mono">VITE_RECAPTCHA_ENTERPRISE_SITE_KEY</span> before
+                    production deployment — <span className="font-mono">server.ts</span> enforces
+                    App Check by default when <span className="font-mono">NODE_ENV=production</span>.
+                  </p>
+                )}
               </dd>
             </div>
 

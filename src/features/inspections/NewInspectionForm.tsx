@@ -831,6 +831,8 @@ export function NewInspectionForm({
             </h2>
             <p className="text-xs text-slate-500 mt-0.5">
               Record safe readings taken with calibrated instruments and non-live actions completed.
+              Leave unused fields blank; enter <span className="font-mono font-semibold">0</span>{' '}
+              when a measured reading is actually zero.
             </p>
           </div>
 

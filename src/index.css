@@ -32,6 +32,11 @@
   font-variant-numeric: tabular-nums;
 }
 
+@page {
+  size: A4;
+  margin: 14mm;
+}
+
 @media print {
   body {
     background: #FFFFFF !important;
@@ -46,5 +51,9 @@
     padding: 0 !important;
     margin: 0 !important;
     max-width: 100% !important;
+  }
+  .print-avoid-break {
+    break-inside: avoid;
+    page-break-inside: avoid;
   }
 }

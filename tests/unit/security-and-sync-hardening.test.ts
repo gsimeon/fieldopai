@@ -36,7 +36,7 @@ describe('Security & Sync Hardening Invariants', () => {
     expect(() => assertVersionMatch('inspection', 'insp_1', 2, 3)).toThrow(SyncConflictError);
   });
 
-  it('computes photo sync states accurately for local, uploaded, and failed photos', () => {
+  it('computes photo sync states accurately and requires both storagePath and https downloadUrl for synced', () => {
     expect(computePhotoSyncState([])).toBe('none');
     expect(
       computePhotoSyncState([
@@ -48,9 +48,38 @@ describe('Security & Sync Hardening Invariants', () => {
           capturedAt: '2026-11-28T00:00:00Z',
           uploadState: 'uploaded',
           storagePath: 'organisations/org_1/inspections/insp_1/p1.jpg',
+          downloadUrl: 'https://firebasestorage.googleapis.com/v0/b/test/o/p1.jpg',
         },
       ])
     ).toBe('synced');
+    // Uploaded photo missing downloadUrl must NOT report synced (matches Firestore rule)
+    expect(
+      computePhotoSyncState([
+        {
+          id: 'p_no_url',
+          dataUrl: 'data:image/jpeg;base64,abc',
+          mimeType: 'image/jpeg',
+          caption: 'Inverter without URL',
+          capturedAt: '2026-11-28T00:00:00Z',
+          uploadState: 'uploaded',
+          storagePath: 'organisations/org_1/inspections/insp_1/p_no_url.jpg',
+        },
+      ])
+    ).toBe('pending');
+    // Uploaded photo missing storagePath must NOT report synced
+    expect(
+      computePhotoSyncState([
+        {
+          id: 'p_no_path',
+          dataUrl: 'data:image/jpeg;base64,abc',
+          mimeType: 'image/jpeg',
+          caption: 'Inverter without path',
+          capturedAt: '2026-11-28T00:00:00Z',
+          uploadState: 'uploaded',
+          downloadUrl: 'https://firebasestorage.googleapis.com/v0/b/test/o/p_no_path.jpg',
+        },
+      ])
+    ).toBe('pending');
     expect(
       computePhotoSyncState([
         {
@@ -132,17 +161,18 @@ describe('Security & Sync Hardening Invariants', () => {
     expect(equipmentSection).not.toContain('isDemoData');
   });
 
-  it('validates every structured measurement and canonical photoMetadata element with relational integrity in firestore.rules', () => {
+  it('validates every structured measurement (with technician UID attribution) and canonical photoMetadata element with relational integrity in firestore.rules', () => {
     const rules = readFileSync(resolve(process.cwd(), 'firestore.rules'), 'utf8');
     expect(rules).toContain('function isIsoUtcTimestamp(ts)');
     expect(rules).toContain('function isValidPhotoStoragePath(path, orgId, inspectionId)');
-    expect(rules).toContain('function isValidStructuredMeasurement(m)');
+    expect(rules).toContain('function isValidStructuredMeasurement(m, expectedUid)');
     expect(rules).toContain("m.value.matches('^-?[0-9]+(\\\\.[0-9]+)?$')");
-    expect(rules).toContain('function areValidStructuredMeasurements(items)');
+    expect(rules).toContain("m.capturedByUid == expectedUid");
+    expect(rules).toContain('function areValidStructuredMeasurements(items, expectedUid)');
     expect(rules).toContain('function isValidPhotoMetadataItem(p, orgId, inspectionId)');
     expect(rules).toContain('function areValidPhotoMetadataList(items, orgId, inspectionId)');
     expect(rules).toContain('function allPhotoMetadataUploaded(items)');
-    expect(rules).toContain('areValidStructuredMeasurements(data.structuredMeasurements)');
+    expect(rules).toContain('areValidStructuredMeasurements(data.structuredMeasurements, data.ownerId)');
     expect(rules).toContain(
       "(!('photoMetadata' in data) || (areValidPhotoMetadataList(data.photoMetadata, orgId, inspectionId) && data.photoMetadata.size() == data.photoCount))"
     );

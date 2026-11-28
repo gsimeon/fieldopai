@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import {
   buildApprovalEventId,
   isScopedPhotoStoragePath,
+  isValidIsoUtcCalendarTimestamp,
   mapFirestoreInspectionData,
   mapRemotePhotos,
   processOfflineSyncQueue,
@@ -11,6 +12,7 @@ import {
   validateStructuredMeasurements,
   type SyncQueueExecutionDeps,
 } from '../../src/services/sync/sync-engine';
+import { computePhotoSyncState } from '../../src/services/storage/photo-storage';
 import {
   applyRemoteSnapshotToLocal,
   buildInspectionConflictSummary,
@@ -363,6 +365,36 @@ describe('Structured Measurement Application-Boundary Validation', () => {
     ]);
     expect(badTimestamp.valid).toBe(false);
     expect(badTimestamp.errors[0]).toMatch(/ISO-8601 UTC/i);
+
+    // Impossible calendar dates matching regex syntax must also be rejected semantically
+    expect(isValidIsoUtcCalendarTimestamp('2026-02-30T12:00:00.000Z')).toBe(false);
+    expect(isValidIsoUtcCalendarTimestamp('2026-04-31T00:00:00.000Z')).toBe(false);
+    expect(isValidIsoUtcCalendarTimestamp('2026-13-01T00:00:00.000Z')).toBe(false);
+    expect(isValidIsoUtcCalendarTimestamp('2026-11-28T08:12:00.000Z')).toBe(true);
+
+    const impossibleDate = validateStructuredMeasurements([
+      {
+        label: 'Battery Current',
+        value: '0',
+        unit: 'A',
+        capturedAt: '2026-02-30T12:00:00.000Z',
+      },
+    ]);
+    expect(impossibleDate.valid).toBe(false);
+
+    // Actual zero reading is valid and preserved
+    const validZero = validateStructuredMeasurements([
+      {
+        label: 'Battery Current',
+        value: '0',
+        unit: 'A',
+        point: 'DC busbar',
+        condition: 'No-load / at rest',
+        capturedAt: '2026-11-28T08:12:00.000Z',
+        capturedByUid: 'uid_tech_1',
+      },
+    ]);
+    expect(validZero.valid).toBe(true);
   });
 
   it('strict sanitization throws a clear error instead of silently discarding invalid measurements', () => {
@@ -451,6 +483,9 @@ describe('Canonical Photo Metadata Alignment & Relational Integrity', () => {
     expect(serialized[0].storagePath).toBe('');
     expect(serialized[0].uploadState).toBe('local_only');
     expect(serialized[1].uploadState).toBe('failed');
+    // Summary computed from canonical serialized photoMetadata never disagrees with Firestore rules
+    expect(computePhotoSyncState([serialized[0]])).toBe('pending');
+    expect(computePhotoSyncState([serialized[1]])).toBe('failed');
   });
 
   it('preserves exact id, capturedAt, mimeType, caption, uploadState, keeps downloadUrl distinct from local dataUrl, and leaves no stale metadata when photos are deleted or replaced', () => {

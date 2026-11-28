@@ -72,12 +72,22 @@ const ISO_UTC_REGEX = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,3})?Z$/;
 const NUMERIC_READING_REGEX = /^-?\d+(?:\.\d+)?$/;
 const SAFE_ID_REGEX = /^[a-zA-Z0-9_-]{1,128}$/;
 
+export function isValidIsoUtcCalendarTimestamp(ts: string): boolean {
+  if (!ISO_UTC_REGEX.test(ts)) return false;
+  const parsedMs = Date.parse(ts);
+  if (Number.isNaN(parsedMs)) return false;
+  // Verify exact calendar date/time round-trip so impossible dates (e.g. 2026-02-30) do not silently roll over
+  return new Date(parsedMs).toISOString().startsWith(ts.slice(0, 19));
+}
+
 function normalizeIsoUtc(raw: unknown, fallback?: string): string {
   if (typeof raw === 'string') {
     const trimmed = raw.trim();
-    if (ISO_UTC_REGEX.test(trimmed)) return trimmed;
-    const parsed = Date.parse(trimmed);
-    if (!Number.isNaN(parsed)) return new Date(parsed).toISOString();
+    if (isValidIsoUtcCalendarTimestamp(trimmed)) return trimmed;
+    if (!ISO_UTC_REGEX.test(trimmed)) {
+      const parsed = Date.parse(trimmed);
+      if (!Number.isNaN(parsed)) return new Date(parsed).toISOString();
+    }
   }
   return fallback ?? new Date().toISOString();
 }
@@ -174,7 +184,7 @@ export function validateStructuredMeasurements(
     if (condition.length > 80) {
       recordErr(errKey, `Measurement "${errKey}" operating condition exceeds 80 characters.`);
     }
-    if (capturedAt && (!ISO_UTC_REGEX.test(capturedAt) || Number.isNaN(Date.parse(capturedAt)))) {
+    if (capturedAt && !isValidIsoUtcCalendarTimestamp(capturedAt)) {
       recordErr(errKey, `Measurement "${errKey}" has an invalid ISO-8601 UTC capture timestamp.`);
     }
     if (capturedByUid && !SAFE_ID_REGEX.test(capturedByUid)) {
@@ -583,11 +593,13 @@ async function syncInspectionToFirestore(
   const docRef = doc(db, 'organisations', orgId, 'inspections', record.id);
   const photoScope = { orgId, inspectionId: record.id };
 
+  // Compute initial photoSyncState directly from the canonical serialized photoMetadata
+  // so photoMetadata and photoSyncState are always 100% consistent at the Firestore rules boundary.
   const initialPhotoMetadata = serializePhotoMetadata(record.photos, photoScope);
   const initialCaptions = initialPhotoMetadata.map((p) => p.caption);
   const initialPaths = initialPhotoMetadata.map((p) => p.storagePath);
   const initialUrls = initialPhotoMetadata.map((p) => p.downloadUrl);
-  const initialPhotoSyncState = computePhotoSyncState(record.photos);
+  const initialPhotoSyncState = computePhotoSyncState(initialPhotoMetadata);
 
   // Step 1: Commit the inspection record transactionally first so storage.rules can verify
   // firestore.exists(inspectionDocPath) and ownership before accepting photo uploads.
@@ -717,7 +729,8 @@ async function syncInspectionToFirestore(
   // Step 2: Upload pending local photos to Firebase Storage now that the inspection doc exists
   const photoUploadOutcome = await uploadInspectionPhotosToStorage(orgId, record.id, record.photos);
   const updatedPhotos = photoUploadOutcome.photos;
-  const photoSyncState = photoUploadOutcome.photoSyncState;
+  const finalPhotoMetadata = serializePhotoMetadata(updatedPhotos, photoScope);
+  const photoSyncState = computePhotoSyncState(finalPhotoMetadata);
   let finalVersion = txResult.version;
 
   const needsMetadataCommit =
@@ -727,7 +740,6 @@ async function syncInspectionToFirestore(
       updatedPhotos.some((p) => p.uploadState === 'uploaded'));
 
   if (needsMetadataCommit) {
-    const finalPhotoMetadata = serializePhotoMetadata(updatedPhotos, photoScope);
     const photoCaptions = finalPhotoMetadata.map((p) => p.caption);
     const photoStoragePaths = finalPhotoMetadata.map((p) => p.storagePath);
     const photoDownloadUrls = finalPhotoMetadata.map((p) => p.downloadUrl);

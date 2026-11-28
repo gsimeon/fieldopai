@@ -240,7 +240,7 @@ export function ServiceReportsView({ initialInspectionId }: ServiceReportsViewPr
                   return (
                     <figure
                       key={photo.id}
-                      className="border border-slate-200 rounded-lg overflow-hidden"
+                      className="print-avoid-break border border-slate-200 rounded-lg overflow-hidden"
                     >
                       {imgSrc ? (
                         <img

@@ -1,11 +1,26 @@
 import { getDownloadURL, ref, uploadBytes, uploadString } from 'firebase/storage';
 import { storage } from '../firebase/client';
-import type { InspectionPhoto, PhotoSyncSummaryState } from '../../types/fieldops';
+import type {
+  InspectionPhoto,
+  PhotoSyncSummaryState,
+  SyncedPhotoMetadata,
+} from '../../types/fieldops';
 
-export function computePhotoSyncState(photos: InspectionPhoto[]): PhotoSyncSummaryState {
+export function computePhotoSyncState(
+  photos: Array<InspectionPhoto | SyncedPhotoMetadata>
+): PhotoSyncSummaryState {
   if (!photos || photos.length === 0) return 'none';
   if (photos.some((p) => p.uploadState === 'failed')) return 'failed';
-  if (photos.every((p) => p.uploadState === 'uploaded' && Boolean(p.storagePath))) return 'synced';
+  if (
+    photos.every(
+      (p) =>
+        p.uploadState === 'uploaded' &&
+        Boolean(p.storagePath) &&
+        Boolean(p.downloadUrl && p.downloadUrl.startsWith('https://'))
+    )
+  ) {
+    return 'synced';
+  }
   return 'pending';
 }
 
