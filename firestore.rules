@@ -109,7 +109,8 @@ service cloud.firestore {
           'siteLocation', 'inspectionDate', 'assignedTechnician', 'equipmentCategory',
           'manufacturer', 'model', 'serialNumber', 'installationDate',
           'problemDescription', 'dateFirstObserved', 'operatingConditions',
-          'errorCodes', 'observedSymptoms', 'measurements', 'actionsPerformed',
+          'errorCodes', 'observedSymptoms', 'measurements', 'structuredMeasurements',
+          'isDemoData', 'actionsPerformed',
           'additionalNotes', 'photoCount', 'photoCaptions', 'photoStoragePaths',
           'photoDownloadUrls', 'photoSyncState', 'status', 'version',
           'aiSummary', 'lastInferenceSource', 'approvedByUid', 'approvedAt',
@@ -120,7 +121,8 @@ service cloud.firestore {
           'siteLocation', 'inspectionDate', 'assignedTechnician', 'equipmentCategory',
           'manufacturer', 'model', 'serialNumber', 'installationDate',
           'problemDescription', 'dateFirstObserved', 'operatingConditions',
-          'errorCodes', 'observedSymptoms', 'measurements', 'actionsPerformed',
+          'errorCodes', 'observedSymptoms', 'measurements', 'structuredMeasurements',
+          'isDemoData', 'actionsPerformed',
           'additionalNotes', 'photoCount', 'photoCaptions', 'photoStoragePaths',
           'photoDownloadUrls', 'photoSyncState', 'status', 'version',
           'aiSummary', 'lastInferenceSource', 'approvedByUid', 'approvedAt',
@@ -147,6 +149,9 @@ service cloud.firestore {
         && data.errorCodes is string && data.errorCodes.size() <= 200
         && data.observedSymptoms is string && data.observedSymptoms.size() <= 2000
         && data.measurements is string && data.measurements.size() <= 1000
+        && data.structuredMeasurements is list && data.structuredMeasurements.size() <= 20
+        && (data.structuredMeasurements.size() == 0 || data.structuredMeasurements[0] is map)
+        && data.isDemoData is bool
         && data.actionsPerformed is string && data.actionsPerformed.size() <= 2000
         && data.additionalNotes is string && data.additionalNotes.size() <= 2000
         && data.photoCount is int && data.photoCount >= 0 && data.photoCount <= 20
@@ -410,6 +415,7 @@ service cloud.firestore {
           && incoming().orgId == existing().orgId
           && incoming().ownerId == existing().ownerId
           && incoming().createdAt == existing().createdAt
+          && incoming().isDemoData == existing().isDemoData
           && incoming().version == existing().version + 1
           && incoming().updatedAt == request.time
           && (
@@ -425,7 +431,7 @@ service cloud.firestore {
                 'assignedTechnician', 'equipmentCategory', 'manufacturer', 'model',
                 'serialNumber', 'installationDate', 'problemDescription',
                 'dateFirstObserved', 'operatingConditions', 'errorCodes',
-                'observedSymptoms', 'measurements', 'actionsPerformed',
+                'observedSymptoms', 'measurements', 'structuredMeasurements', 'actionsPerformed',
                 'additionalNotes', 'photoCount', 'photoCaptions', 'photoStoragePaths',
                 'photoDownloadUrls', 'photoSyncState', 'status', 'version',
                 'aiSummary', 'lastInferenceSource', 'updatedAt'
@@ -491,6 +497,7 @@ service cloud.firestore {
           && incoming().ownerId == existing().ownerId
           && incoming().inspectionId == existing().inspectionId
           && incoming().createdAt == existing().createdAt
+          && incoming().isDemoData == existing().isDemoData
           && incoming().version == existing().version + 1
           && incoming().updatedAt == request.time
           && (
@@ -541,6 +548,7 @@ service cloud.firestore {
           && incoming().orgId == existing().orgId
           && incoming().ownerId == existing().ownerId
           && incoming().createdAt == existing().createdAt
+          && incoming().isDemoData == existing().isDemoData
           && incoming().version == existing().version + 1
           && incoming().updatedAt == request.time
           && (existing().ownerId == request.auth.uid || isOrgSupervisor(orgId))

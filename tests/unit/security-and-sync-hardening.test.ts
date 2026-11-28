@@ -1,7 +1,12 @@
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { assertVersionMatch, SyncConflictError } from '../../src/services/sync/sync-engine';
+import {
+  assertVersionMatch,
+  mapFirestoreInspectionData,
+  sanitizeStructuredMeasurements,
+  SyncConflictError,
+} from '../../src/services/sync/sync-engine';
 import { computePhotoSyncState } from '../../src/services/storage/photo-storage';
 
 describe('Security & Sync Hardening Invariants', () => {
@@ -65,5 +70,32 @@ describe('Security & Sync Hardening Invariants', () => {
     expect(serverSrc).toContain("const IS_PRODUCTION = process.env.NODE_ENV === 'production';");
     expect(serverSrc).toContain("process.env.APPCHECK_ENFORCED !== 'false'");
     expect(serverSrc).toContain("process.env.REQUIRE_VERIFIED_EMAIL !== 'false'");
+  });
+
+  it('preserves structuredMeasurements and isDemoData through Firestore mapping and rules', () => {
+    const rules = readFileSync(resolve(process.cwd(), 'firestore.rules'), 'utf8');
+    expect(rules).toContain("'structuredMeasurements'");
+    expect(rules).toContain("'isDemoData'");
+    expect(rules).toContain('incoming().isDemoData == existing().isDemoData');
+
+    const sanitized = sanitizeStructuredMeasurements([
+      { label: 'Battery Voltage', value: '49.4', unit: 'V' },
+    ]);
+    expect(sanitized).toEqual([{ label: 'Battery Voltage', value: '49.4', unit: 'V' }]);
+
+    const mapped = mapFirestoreInspectionData(
+      {
+        id: 'insp_1',
+        customerName: 'Test Site',
+        isDemoData: true,
+        structuredMeasurements: sanitized,
+        version: 2,
+      },
+      'insp_1',
+      'org_1'
+    );
+    expect(mapped.isDemoData).toBe(true);
+    expect(mapped.structuredMeasurements).toEqual(sanitized);
+    expect(mapped.customerName).toBe('Test Site');
   });
 });

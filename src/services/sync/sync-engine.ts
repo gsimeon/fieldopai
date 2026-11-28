@@ -64,6 +64,71 @@ export function assertVersionMatch(
   }
 }
 
+export function sanitizeStructuredMeasurements(
+  items: InspectionRecord['structuredMeasurements']
+): Array<{ label: string; value: string; unit: string }> {
+  if (!Array.isArray(items)) return [];
+  return items
+    .filter((item) => item && typeof item.label === 'string' && typeof item.value === 'string')
+    .slice(0, 20)
+    .map((item) => ({
+      label: clampString(item.label, 80),
+      value: clampString(item.value, 40),
+      unit: clampString(item.unit || '', 24),
+    }));
+}
+
+export function mapFirestoreInspectionData(
+  data: Record<string, unknown>,
+  inspectionId: string,
+  orgId: string
+): Partial<InspectionRecord> {
+  const approvedAtRaw = data.approvedAt as { toDate?: () => Date } | string | undefined;
+  return {
+    id: String(data.id || inspectionId),
+    reference: String(data.reference || inspectionId),
+    orgId: String(data.orgId || orgId),
+    ownerId: String(data.ownerId || ''),
+    orgName: String(data.orgName || 'Helios Grid Services Nigeria'),
+    customerName: String(data.customerName || ''),
+    siteName: String(data.siteName || ''),
+    siteLocation: String(data.siteLocation || ''),
+    inspectionDate: String(data.inspectionDate || ''),
+    assignedTechnician: String(data.assignedTechnician || ''),
+    equipmentCategory: (data.equipmentCategory as InspectionRecord['equipmentCategory']) || 'Inverter',
+    manufacturer: String(data.manufacturer || ''),
+    model: String(data.model || ''),
+    serialNumber: String(data.serialNumber || ''),
+    installationDate: String(data.installationDate || ''),
+    problemDescription: String(data.problemDescription || ''),
+    dateFirstObserved: String(data.dateFirstObserved || ''),
+    operatingConditions: String(data.operatingConditions || ''),
+    errorCodes: String(data.errorCodes || ''),
+    observedSymptoms: String(data.observedSymptoms || ''),
+    measurements: String(data.measurements || ''),
+    structuredMeasurements: sanitizeStructuredMeasurements(
+      data.structuredMeasurements as InspectionRecord['structuredMeasurements']
+    ),
+    isDemoData: Boolean(data.isDemoData),
+    actionsPerformed: String(data.actionsPerformed || ''),
+    additionalNotes: String(data.additionalNotes || ''),
+    photoSyncState: data.photoSyncState as InspectionRecord['photoSyncState'],
+    status: (data.status as InspectionRecord['status']) || 'submitted',
+    reviewNote: String(data.reviewNote || ''),
+    approvedByUid: String(data.approvedByUid || ''),
+    approvedAt:
+      typeof approvedAtRaw === 'object' && approvedAtRaw !== null && typeof approvedAtRaw.toDate === 'function'
+        ? approvedAtRaw.toDate().toISOString()
+        : typeof approvedAtRaw === 'string'
+          ? approvedAtRaw
+          : '',
+    version: Number(data.version || 1),
+    aiSummary: String(data.aiSummary || ''),
+    lastInferenceSource:
+      (data.lastInferenceSource as InspectionRecord['lastInferenceSource']) || 'NONE',
+  };
+}
+
 export async function fetchRemoteInspectionSnapshot(
   orgId: string,
   inspectionId: string
@@ -71,27 +136,7 @@ export async function fetchRemoteInspectionSnapshot(
   if (!db || !orgId || !inspectionId) return null;
   const snap = await getDoc(doc(db, 'organisations', orgId, 'inspections', inspectionId));
   if (!snap.exists()) return null;
-  const data = snap.data();
-  return {
-    id: String(data.id || inspectionId),
-    orgId: String(data.orgId || orgId),
-    status: data.status || 'submitted',
-    problemDescription: String(data.problemDescription || ''),
-    observedSymptoms: String(data.observedSymptoms || ''),
-    measurements: String(data.measurements || ''),
-    actionsPerformed: String(data.actionsPerformed || ''),
-    additionalNotes: String(data.additionalNotes || ''),
-    reviewNote: String(data.reviewNote || ''),
-    approvedByUid: String(data.approvedByUid || ''),
-    approvedAt:
-      typeof data.approvedAt?.toDate === 'function'
-        ? data.approvedAt.toDate().toISOString()
-        : typeof data.approvedAt === 'string'
-          ? data.approvedAt
-          : '',
-    version: Number(data.version || 1),
-    aiSummary: String(data.aiSummary || ''),
-  };
+  return mapFirestoreInspectionData(snap.data() as Record<string, unknown>, inspectionId, orgId);
 }
 
 export function buildDeterministicOrgId(uid: string): string {
@@ -281,6 +326,8 @@ async function syncInspectionToFirestore(
         errorCodes: clampString(record.errorCodes, 200),
         observedSymptoms: clampString(record.observedSymptoms, 2000),
         measurements: clampString(record.measurements, 1000),
+        structuredMeasurements: sanitizeStructuredMeasurements(record.structuredMeasurements),
+        isDemoData: Boolean(existingData.isDemoData ?? record.isDemoData),
         actionsPerformed: clampString(record.actionsPerformed, 2000),
         additionalNotes: clampString(record.additionalNotes, 2000),
         photoCount: Math.min(20, record.photos.length),
@@ -339,6 +386,8 @@ async function syncInspectionToFirestore(
       errorCodes: clampString(record.errorCodes, 200),
       observedSymptoms: clampString(record.observedSymptoms, 2000),
       measurements: clampString(record.measurements, 1000),
+      structuredMeasurements: sanitizeStructuredMeasurements(record.structuredMeasurements),
+      isDemoData: Boolean(record.isDemoData),
       actionsPerformed: clampString(record.actionsPerformed, 2000),
       additionalNotes: clampString(record.additionalNotes, 2000),
       photoCount: Math.min(20, record.photos.length),
@@ -831,6 +880,10 @@ export async function pullRemoteRecordsForOrganisation(
         errorCodes: String(data.errorCodes || ''),
         observedSymptoms: String(data.observedSymptoms || ''),
         measurements: String(data.measurements || ''),
+        structuredMeasurements: sanitizeStructuredMeasurements(
+          data.structuredMeasurements as InspectionRecord['structuredMeasurements']
+        ),
+        isDemoData: Boolean(data.isDemoData),
         actionsPerformed: String(data.actionsPerformed || ''),
         additionalNotes: String(data.additionalNotes || ''),
         photos,

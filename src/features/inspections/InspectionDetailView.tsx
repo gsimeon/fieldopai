@@ -390,11 +390,21 @@ export function InspectionDetailView({
               <div className="divide-y divide-slate-100 text-xs">
                 {(
                   [
+                    ['Customer', inspection.customerName, remoteSnapshot.customerName],
+                    ['Site', inspection.siteName, remoteSnapshot.siteName],
+                    ['Site Location', inspection.siteLocation, remoteSnapshot.siteLocation],
+                    ['Equipment Category', inspection.equipmentCategory, remoteSnapshot.equipmentCategory],
+                    ['Manufacturer', inspection.manufacturer, remoteSnapshot.manufacturer],
+                    ['Model', inspection.model, remoteSnapshot.model],
+                    ['Serial Number', inspection.serialNumber, remoteSnapshot.serialNumber],
+                    ['Operating Conditions', inspection.operatingConditions, remoteSnapshot.operatingConditions],
+                    ['Error Codes', inspection.errorCodes, remoteSnapshot.errorCodes],
                     ['Status', inspection.status, remoteSnapshot.status],
                     ['Problem Description', inspection.problemDescription, remoteSnapshot.problemDescription],
                     ['Observed Symptoms', inspection.observedSymptoms, remoteSnapshot.observedSymptoms],
                     ['Measurements', inspection.measurements, remoteSnapshot.measurements],
                     ['Actions Performed', inspection.actionsPerformed, remoteSnapshot.actionsPerformed],
+                    ['Additional Notes', inspection.additionalNotes, remoteSnapshot.additionalNotes],
                     ['Review Note', inspection.reviewNote || '', remoteSnapshot.reviewNote || ''],
                   ] as const
                 )
