@@ -57,7 +57,10 @@ import {
   queueEntityForSync,
   type SyncRunSummary,
 } from '../services/sync/sync-engine';
-import { useOfflineInspectionPersistence } from '../hooks/useOfflineInspectionPersistence';
+import {
+  useOfflineInspectionPersistence,
+  type PersistInspectionOptions,
+} from '../hooks/useOfflineInspectionPersistence';
 
 interface ToastMessage {
   id: string;
@@ -108,7 +111,10 @@ interface FieldOpsContextValue {
       | 'updatedAt'
     >
   ) => Promise<InspectionRecord>;
-  updateInspection: (record: InspectionRecord, queueSync?: boolean) => Promise<void>;
+  updateInspection: (
+    record: InspectionRecord,
+    options?: boolean | PersistInspectionOptions
+  ) => Promise<void>;
   runInspectionAI: (
     inspection: InspectionRecord,
     task: AITaskType,
@@ -573,7 +579,7 @@ export function FieldOpsProvider({ children }: { children: React.ReactNode }) {
         ownerId: user.uid,
         orgName: data.orgName || user.orgName,
         syncState: 'pending_sync',
-        version: 0, // persistInspectionRecord increments to 1
+        version: 1,
         aiResults: [],
         aiSummary: '',
         lastInferenceSource: 'NONE',
@@ -581,14 +587,19 @@ export function FieldOpsProvider({ children }: { children: React.ReactNode }) {
         updatedAt: now,
       };
       await persistInspectionRecord(record, { queueSync: true });
-      return { ...record, version: 1 };
+      return record;
     },
     [accountScope, inspections.length, persistInspectionRecord, user.orgId, user.orgName, user.uid]
   );
 
   const updateInspection = useCallback(
-    async (record: InspectionRecord, queueSync = true) => {
-      await persistInspectionRecord(record, { queueSync });
+    async (
+      record: InspectionRecord,
+      options: boolean | PersistInspectionOptions = true
+    ) => {
+      const normalizedOptions: PersistInspectionOptions =
+        typeof options === 'boolean' ? { queueSync: options } : options;
+      await persistInspectionRecord(record, normalizedOptions);
     },
     [persistInspectionRecord]
   );
@@ -624,7 +635,7 @@ export function FieldOpsProvider({ children }: { children: React.ReactNode }) {
           aiResults: [result, ...inspection.aiResults],
           aiSummary: result.output.summary,
           lastInferenceSource: result.actualSource,
-          version: (inspection.version || 1) + 1,
+          version: Math.max(1, inspection.version || 1),
           syncState: 'pending_sync',
           updatedAt: new Date().toISOString(),
         };
@@ -738,7 +749,7 @@ export function FieldOpsProvider({ children }: { children: React.ReactNode }) {
     async (record: WorkOrderRecord) => {
       const updated: WorkOrderRecord = {
         ...record,
-        version: (record.version || 1) + 1,
+        version: Math.max(1, record.version || 1),
         syncState: 'pending_sync',
         updatedAt: new Date().toISOString(),
       };

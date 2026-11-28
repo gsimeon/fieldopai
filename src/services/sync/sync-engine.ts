@@ -18,7 +18,11 @@ import { clampString } from '../ai/ai-schemas';
 import type {
   EquipmentRecord,
   InferenceLogEntry,
+  InspectionPhoto,
   InspectionRecord,
+  PhotoUploadState,
+  RemoteInspectionSnapshot,
+  SyncedPhotoMetadata,
   SyncQueueItem,
   UserProfileRecord,
   UserRole,
@@ -80,7 +84,101 @@ export function sanitizeStructuredMeasurements(
     }));
 }
 
-export function mapRemotePhotos(data: Record<string, unknown>): InspectionRecord['photos'] {
+const VALID_PHOTO_MIMES = new Set(['image/jpeg', 'image/png', 'image/webp']);
+const VALID_UPLOAD_STATES = new Set<PhotoUploadState>([
+  'local_only',
+  'uploading',
+  'uploaded',
+  'failed',
+]);
+
+function normalizeFirestoreTimestamp(value: unknown, fallback = ''): string {
+  if (typeof value === 'object' && value !== null && 'toDate' in value && typeof (value as { toDate?: unknown }).toDate === 'function') {
+    try {
+      return ((value as { toDate: () => Date }).toDate()).toISOString();
+    } catch {
+      return fallback;
+    }
+  }
+  if (typeof value === 'string' && value.trim().length > 0) {
+    return value;
+  }
+  return fallback;
+}
+
+function sanitizePhotoId(rawId: unknown, fallbackIndex: number): string {
+  const cleaned =
+    typeof rawId === 'string' ? rawId.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 64) : '';
+  return cleaned.length > 0 ? cleaned : `ph_${fallbackIndex}`;
+}
+
+export function serializePhotoMetadata(photos: InspectionPhoto[]): SyncedPhotoMetadata[] {
+  if (!Array.isArray(photos)) return [];
+  return photos.slice(0, 20).map((p, idx) => {
+    const mimeType = (
+      VALID_PHOTO_MIMES.has(p.mimeType) ? p.mimeType : 'image/jpeg'
+    ) as SyncedPhotoMetadata['mimeType'];
+    const uploadState: PhotoUploadState =
+      p.uploadState && VALID_UPLOAD_STATES.has(p.uploadState)
+        ? p.uploadState
+        : p.downloadUrl
+          ? 'uploaded'
+          : 'local_only';
+    return {
+      id: sanitizePhotoId(p.id, idx),
+      caption: clampString(p.caption || 'Field photo', 180),
+      mimeType,
+      capturedAt: clampString(p.capturedAt || new Date().toISOString(), 64),
+      storagePath: clampString(p.storagePath || '', 400),
+      downloadUrl: clampString(p.downloadUrl || '', 1000),
+      uploadState,
+    };
+  });
+}
+
+export function mapRemotePhotos(data: Record<string, unknown>): InspectionPhoto[] {
+  const fallbackCapturedAt =
+    normalizeFirestoreTimestamp(data.updatedAt) ||
+    normalizeFirestoreTimestamp(data.createdAt) ||
+    new Date().toISOString();
+
+  // Preferred canonical model: array of structured photoMetadata objects
+  if (Array.isArray(data.photoMetadata) && data.photoMetadata.length > 0) {
+    return (data.photoMetadata as Array<Record<string, unknown>>)
+      .filter((item) => item && typeof item === 'object')
+      .slice(0, 20)
+      .map((item, idx) => {
+        const downloadUrl = typeof item.downloadUrl === 'string' ? item.downloadUrl : '';
+        const storagePath = typeof item.storagePath === 'string' ? item.storagePath : '';
+        const rawState = item.uploadState as PhotoUploadState | undefined;
+        const uploadState: PhotoUploadState =
+          rawState && VALID_UPLOAD_STATES.has(rawState)
+            ? rawState
+            : downloadUrl
+              ? 'uploaded'
+              : 'local_only';
+        const mimeType =
+          typeof item.mimeType === 'string' && VALID_PHOTO_MIMES.has(item.mimeType)
+            ? item.mimeType
+            : 'image/jpeg';
+
+        return {
+          id: sanitizePhotoId(item.id, idx),
+          dataUrl: downloadUrl,
+          downloadUrl: downloadUrl || undefined,
+          storagePath: storagePath || undefined,
+          mimeType,
+          caption: typeof item.caption === 'string' && item.caption.trim() ? item.caption : 'Synced field photograph',
+          capturedAt:
+            typeof item.capturedAt === 'string' && item.capturedAt.trim()
+              ? item.capturedAt
+              : fallbackCapturedAt,
+          uploadState,
+        };
+      });
+  }
+
+  // Legacy backwards-compatible fallback for older Firestore documents without photoMetadata
   const remoteUrls = Array.isArray(data.photoDownloadUrls)
     ? (data.photoDownloadUrls as string[])
     : [];
@@ -90,25 +188,37 @@ export function mapRemotePhotos(data: Record<string, unknown>): InspectionRecord
   const remoteCaptions = Array.isArray(data.photoCaptions)
     ? (data.photoCaptions as string[])
     : [];
+  const count = Math.min(20, Math.max(remoteUrls.length, remotePaths.length, remoteCaptions.length));
 
-  return remoteUrls.map((url, idx) => ({
-    id: `ph_remote_${idx}`,
-    dataUrl: url,
-    downloadUrl: url,
-    storagePath: remotePaths[idx],
-    mimeType: 'image/jpeg',
-    caption: remoteCaptions[idx] || 'Synced field photograph',
-    capturedAt: new Date().toISOString(),
-    uploadState: 'uploaded' as const,
-  }));
+  const photos: InspectionPhoto[] = [];
+  for (let idx = 0; idx < count; idx += 1) {
+    const url = typeof remoteUrls[idx] === 'string' ? remoteUrls[idx] : '';
+    const path = typeof remotePaths[idx] === 'string' ? remotePaths[idx] : '';
+    const caption =
+      typeof remoteCaptions[idx] === 'string' && remoteCaptions[idx].trim()
+        ? remoteCaptions[idx]
+        : 'Synced field photograph';
+    if (!url && !path && !caption) continue;
+    photos.push({
+      id: `ph_legacy_${idx}`,
+      dataUrl: url,
+      downloadUrl: url || undefined,
+      storagePath: path || undefined,
+      mimeType: 'image/jpeg',
+      caption,
+      capturedAt: fallbackCapturedAt,
+      uploadState: url ? 'uploaded' : 'local_only',
+    });
+  }
+  return photos;
 }
 
 export function mapFirestoreInspectionData(
   data: Record<string, unknown>,
   inspectionId: string,
   orgId: string
-): Partial<InspectionRecord> {
-  const approvedAtRaw = data.approvedAt as { toDate?: () => Date } | string | undefined;
+): RemoteInspectionSnapshot {
+  const photos = mapRemotePhotos(data);
   return {
     id: String(data.id || inspectionId),
     reference: String(data.reference || inspectionId),
@@ -137,28 +247,27 @@ export function mapFirestoreInspectionData(
     isDemoData: Boolean(data.isDemoData),
     actionsPerformed: String(data.actionsPerformed || ''),
     additionalNotes: String(data.additionalNotes || ''),
-    photos: mapRemotePhotos(data),
-    photoSyncState: data.photoSyncState as InspectionRecord['photoSyncState'],
+    photos,
+    photoSyncState:
+      (data.photoSyncState as InspectionRecord['photoSyncState']) ||
+      computePhotoSyncState(photos),
     status: (data.status as InspectionRecord['status']) || 'submitted',
     reviewNote: String(data.reviewNote || ''),
     approvedByUid: String(data.approvedByUid || ''),
-    approvedAt:
-      typeof approvedAtRaw === 'object' && approvedAtRaw !== null && typeof approvedAtRaw.toDate === 'function'
-        ? approvedAtRaw.toDate().toISOString()
-        : typeof approvedAtRaw === 'string'
-          ? approvedAtRaw
-          : '',
+    approvedAt: normalizeFirestoreTimestamp(data.approvedAt, ''),
     version: Number(data.version || 1),
     aiSummary: String(data.aiSummary || ''),
     lastInferenceSource:
       (data.lastInferenceSource as InspectionRecord['lastInferenceSource']) || 'NONE',
+    createdAt: normalizeFirestoreTimestamp(data.createdAt, ''),
+    updatedAt: normalizeFirestoreTimestamp(data.updatedAt, ''),
   };
 }
 
 export async function fetchRemoteInspectionSnapshot(
   orgId: string,
   inspectionId: string
-): Promise<Partial<InspectionRecord> | null> {
+): Promise<RemoteInspectionSnapshot | null> {
   if (!db || !orgId || !inspectionId) return null;
   const snap = await getDoc(doc(db, 'organisations', orgId, 'inspections', inspectionId));
   if (!snap.exists()) return null;
@@ -299,17 +408,10 @@ async function syncInspectionToFirestore(
 }> {
   const docRef = doc(db, 'organisations', orgId, 'inspections', record.id);
 
-  const initialCaptions = record.photos
-    .slice(0, 20)
-    .map((p) => clampString(p.caption || 'Field photo', 180));
-  const initialPaths = record.photos
-    .slice(0, 20)
-    .map((p) => p.storagePath || '')
-    .filter((s) => s.length > 0);
-  const initialUrls = record.photos
-    .slice(0, 20)
-    .map((p) => p.downloadUrl || '')
-    .filter((s) => s.length > 0);
+  const initialPhotoMetadata = serializePhotoMetadata(record.photos);
+  const initialCaptions = initialPhotoMetadata.map((p) => p.caption);
+  const initialPaths = initialPhotoMetadata.map((p) => p.storagePath);
+  const initialUrls = initialPhotoMetadata.map((p) => p.downloadUrl);
   const initialPhotoSyncState = computePhotoSyncState(record.photos);
 
   // Step 1: Commit the inspection record transactionally first so storage.rules can verify
@@ -356,7 +458,8 @@ async function syncInspectionToFirestore(
         isDemoData: Boolean(existingData.isDemoData ?? record.isDemoData),
         actionsPerformed: clampString(record.actionsPerformed, 2000),
         additionalNotes: clampString(record.additionalNotes, 2000),
-        photoCount: Math.min(20, record.photos.length),
+        photoCount: initialPhotoMetadata.length,
+        photoMetadata: initialPhotoMetadata,
         photoCaptions: initialCaptions,
         photoStoragePaths: initialPaths,
         photoDownloadUrls: initialUrls,
@@ -416,7 +519,8 @@ async function syncInspectionToFirestore(
       isDemoData: Boolean(record.isDemoData),
       actionsPerformed: clampString(record.actionsPerformed, 2000),
       additionalNotes: clampString(record.additionalNotes, 2000),
-      photoCount: Math.min(20, record.photos.length),
+      photoCount: initialPhotoMetadata.length,
+      photoMetadata: initialPhotoMetadata,
       photoCaptions: initialCaptions,
       photoStoragePaths: initialPaths,
       photoDownloadUrls: initialUrls,
@@ -447,17 +551,10 @@ async function syncInspectionToFirestore(
       updatedPhotos.some((p) => p.uploadState === 'uploaded'));
 
   if (needsMetadataCommit) {
-    const photoCaptions = updatedPhotos
-      .slice(0, 20)
-      .map((p) => clampString(p.caption || 'Field photo', 180));
-    const photoStoragePaths = updatedPhotos
-      .slice(0, 20)
-      .map((p) => p.storagePath || '')
-      .filter((s) => s.length > 0);
-    const photoDownloadUrls = updatedPhotos
-      .slice(0, 20)
-      .map((p) => p.downloadUrl || '')
-      .filter((s) => s.length > 0);
+    const finalPhotoMetadata = serializePhotoMetadata(updatedPhotos);
+    const photoCaptions = finalPhotoMetadata.map((p) => p.caption);
+    const photoStoragePaths = finalPhotoMetadata.map((p) => p.storagePath);
+    const photoDownloadUrls = finalPhotoMetadata.map((p) => p.downloadUrl);
 
     try {
       finalVersion = await runTransaction(db, async (tx) => {
@@ -469,7 +566,8 @@ async function syncInspectionToFirestore(
         assertVersionMatch('inspection', record.id, txResult.version, remoteVer);
         const nextVer = remoteVer + 1;
         tx.update(docRef, {
-          photoCount: Math.min(20, updatedPhotos.length),
+          photoCount: finalPhotoMetadata.length,
+          photoMetadata: finalPhotoMetadata,
           photoCaptions,
           photoStoragePaths,
           photoDownloadUrls,
@@ -700,10 +798,49 @@ async function syncInferenceLogToFirestore(
   });
 }
 
+export interface SyncQueueExecutionDeps {
+  getCurrentUser: () => { uid: string } | null;
+  store: Pick<
+    typeof localStore,
+    | 'getSyncQueue'
+    | 'getInspections'
+    | 'getWorkOrders'
+    | 'getEquipment'
+    | 'getInferenceLogs'
+    | 'saveInspection'
+    | 'saveWorkOrder'
+    | 'saveEquipment'
+    | 'saveInferenceLog'
+    | 'enqueueSync'
+    | 'removeSyncItem'
+  >;
+  setLastSyncedAt: (key: string, value: string) => Promise<void>;
+  syncInspection: typeof syncInspectionToFirestore;
+  syncWorkOrder: typeof syncWorkOrderToFirestore;
+  syncEquipment: typeof syncEquipmentToFirestore;
+  syncInferenceLog: typeof syncInferenceLogToFirestore;
+}
+
+const DEFAULT_SYNC_QUEUE_DEPS: SyncQueueExecutionDeps = {
+  getCurrentUser: () => auth.currentUser,
+  store: localStore,
+  setLastSyncedAt: (key, value) => setMetaValue(key, value),
+  syncInspection: syncInspectionToFirestore,
+  syncWorkOrder: syncWorkOrderToFirestore,
+  syncEquipment: syncEquipmentToFirestore,
+  syncInferenceLog: syncInferenceLogToFirestore,
+};
+
 export async function processOfflineSyncQueue(
   effectiveOnline: boolean,
-  orgId: string
+  orgId: string,
+  depsOverride?: Partial<SyncQueueExecutionDeps>
 ): Promise<SyncRunSummary> {
+  const deps: SyncQueueExecutionDeps = {
+    ...DEFAULT_SYNC_QUEUE_DEPS,
+    ...depsOverride,
+  };
+
   if (!effectiveOnline) {
     return {
       syncedCount: 0,
@@ -715,7 +852,7 @@ export async function processOfflineSyncQueue(
     };
   }
 
-  const user = auth.currentUser;
+  const user = deps.getCurrentUser();
   if (!user) {
     return {
       syncedCount: 0,
@@ -729,11 +866,11 @@ export async function processOfflineSyncQueue(
 
   const accountScope = user.uid;
   const [queue, inspections, workOrders, equipment, logs] = await Promise.all([
-    localStore.getSyncQueue(accountScope),
-    localStore.getInspections(accountScope),
-    localStore.getWorkOrders(accountScope),
-    localStore.getEquipment(accountScope),
-    localStore.getInferenceLogs(accountScope),
+    deps.store.getSyncQueue(accountScope),
+    deps.store.getInspections(accountScope),
+    deps.store.getWorkOrders(accountScope),
+    deps.store.getEquipment(accountScope),
+    deps.store.getInferenceLogs(accountScope),
   ]);
 
   let syncedCount = 0;
@@ -749,31 +886,31 @@ export async function processOfflineSyncQueue(
         if (!rec) {
           throw new Error(`Queued inspection (${item.entityId}) was not found in local storage.`);
         }
-        const res = await syncInspectionToFirestore(rec, user.uid, orgId);
+        const res = await deps.syncInspection(rec, user.uid, orgId);
         photosUploaded += res.photosUploaded;
         photosFailed += res.photosFailed;
-        await localStore.saveInspection(res.updatedRecord);
+        await deps.store.saveInspection(res.updatedRecord);
       } else if (item.entityType === 'work_order') {
         const rec = workOrders.find((w) => w.id === item.entityId);
         if (!rec) {
           throw new Error(`Queued work_order (${item.entityId}) was not found in local storage.`);
         }
-        const updated = await syncWorkOrderToFirestore(rec, user.uid, orgId);
-        await localStore.saveWorkOrder(updated);
+        const updated = await deps.syncWorkOrder(rec, user.uid, orgId);
+        await deps.store.saveWorkOrder(updated);
       } else if (item.entityType === 'equipment') {
         const rec = equipment.find((e) => e.id === item.entityId);
         if (!rec) {
           throw new Error(`Queued equipment (${item.entityId}) was not found in local storage.`);
         }
-        const updated = await syncEquipmentToFirestore(rec, user.uid, orgId);
-        await localStore.saveEquipment(updated);
+        const updated = await deps.syncEquipment(rec, user.uid, orgId);
+        await deps.store.saveEquipment(updated);
       } else if (item.entityType === 'inference_log') {
         const rec = logs.find((l) => l.id === item.entityId);
         if (!rec) {
           throw new Error(`Queued inference_log (${item.entityId}) was not found in local storage.`);
         }
-        await syncInferenceLogToFirestore(rec, user.uid, orgId);
-        await localStore.saveInferenceLog({
+        await deps.syncInferenceLog(rec, user.uid, orgId);
+        await deps.store.saveInferenceLog({
           ...rec,
           orgId,
           ownerId: user.uid,
@@ -781,7 +918,7 @@ export async function processOfflineSyncQueue(
         });
       }
 
-      await localStore.removeSyncItem(item.id);
+      await deps.store.removeSyncItem(item.id);
       syncedCount += 1;
     } catch (err) {
       const isConflict = err instanceof SyncConflictError;
@@ -792,7 +929,7 @@ export async function processOfflineSyncQueue(
       }
       const nextSyncState = isConflict ? ('conflict' as const) : ('sync_failed' as const);
       const reason = err instanceof Error ? err.message : 'Synchronisation failed';
-      await localStore.enqueueSync({
+      await deps.store.enqueueSync({
         ...item,
         attempts: item.attempts + 1,
         lastError: reason.slice(0, 300),
@@ -801,7 +938,7 @@ export async function processOfflineSyncQueue(
       if (item.entityType === 'inspection') {
         const rec = inspections.find((i) => i.id === item.entityId);
         if (rec) {
-          await localStore.saveInspection({
+          await deps.store.saveInspection({
             ...rec,
             syncState: nextSyncState,
             syncError: reason.slice(0, 300),
@@ -810,7 +947,7 @@ export async function processOfflineSyncQueue(
       } else if (item.entityType === 'work_order') {
         const rec = workOrders.find((w) => w.id === item.entityId);
         if (rec) {
-          await localStore.saveWorkOrder({
+          await deps.store.saveWorkOrder({
             ...rec,
             syncState: nextSyncState,
             syncError: reason.slice(0, 300),
@@ -823,7 +960,7 @@ export async function processOfflineSyncQueue(
   let lastSyncedAt: string | undefined;
   if (syncedCount > 0) {
     lastSyncedAt = new Date().toISOString();
-    await setMetaValue(`last_synced_at_${accountScope}`, lastSyncedAt);
+    await deps.setLastSyncedAt(`last_synced_at_${accountScope}`, lastSyncedAt);
   }
 
   return { syncedCount, failedCount, conflictCount, photosUploaded, photosFailed, lastSyncedAt };
@@ -855,87 +992,67 @@ export async function pullRemoteRecordsForOrganisation(
 
     const insSnap = await getDocs(insQuery);
     for (const d of insSnap.docs) {
-      const data = d.data();
+      const data = d.data() as Record<string, unknown>;
       const existing = localMap.get(d.id);
       if (existing && (existing.syncState === 'pending_sync' || existing.syncState === 'conflict')) {
         // Preserve unsynchronised or conflicted local edits over remote snapshot
         continue;
       }
 
-      const remoteUrls = Array.isArray(data.photoDownloadUrls)
-        ? (data.photoDownloadUrls as string[])
-        : [];
-      const remotePaths = Array.isArray(data.photoStoragePaths)
-        ? (data.photoStoragePaths as string[])
-        : [];
-      const remoteCaptions = Array.isArray(data.photoCaptions)
-        ? (data.photoCaptions as string[])
-        : [];
-
+      const remoteSnapshot = mapFirestoreInspectionData(data, d.id, orgId);
+      const localPhotoById = new Map((existing?.photos ?? []).map((p) => [p.id, p]));
       const photos =
-        existing?.photos && existing.photos.length > 0
-          ? existing.photos
-          : remoteUrls.map((url, idx) => ({
-            id: `ph_remote_${idx}`,
-            dataUrl: url,
-            downloadUrl: url,
-            storagePath: remotePaths[idx],
-            mimeType: 'image/jpeg',
-            caption: remoteCaptions[idx] || 'Synced field photograph',
-            capturedAt: new Date().toISOString(),
-            uploadState: 'uploaded' as const,
-          }));
+        remoteSnapshot.photos.length > 0
+          ? remoteSnapshot.photos.map((rp) => {
+              const localMatch = localPhotoById.get(rp.id);
+              return {
+                ...rp,
+                dataUrl: rp.downloadUrl || rp.dataUrl || localMatch?.dataUrl || '',
+              };
+            })
+          : existing?.photos ?? [];
 
       const merged: InspectionRecord = {
-        id: d.id,
-        reference: String(data.reference || d.id),
+        id: remoteSnapshot.id,
+        reference: remoteSnapshot.reference,
         orgId,
         accountScope,
-        createdByUid: String(data.ownerId || user.uid),
-        ownerId: String(data.ownerId || user.uid),
-        orgName: String(data.orgName || 'Helios Grid Services Nigeria'),
-        customerName: String(data.customerName || ''),
-        siteName: String(data.siteName || ''),
-        siteLocation: String(data.siteLocation || ''),
-        inspectionDate: String(data.inspectionDate || ''),
-        assignedTechnician: String(data.assignedTechnician || ''),
-        equipmentCategory: data.equipmentCategory || 'Inverter',
-        manufacturer: String(data.manufacturer || ''),
-        model: String(data.model || ''),
-        serialNumber: String(data.serialNumber || ''),
-        installationDate: String(data.installationDate || ''),
-        problemDescription: String(data.problemDescription || ''),
-        dateFirstObserved: String(data.dateFirstObserved || ''),
-        operatingConditions: String(data.operatingConditions || ''),
-        errorCodes: String(data.errorCodes || ''),
-        observedSymptoms: String(data.observedSymptoms || ''),
-        measurements: String(data.measurements || ''),
-        structuredMeasurements: sanitizeStructuredMeasurements(
-          data.structuredMeasurements as InspectionRecord['structuredMeasurements']
-        ),
-        isDemoData: Boolean(data.isDemoData),
-        actionsPerformed: String(data.actionsPerformed || ''),
-        additionalNotes: String(data.additionalNotes || ''),
+        createdByUid: remoteSnapshot.ownerId || user.uid,
+        ownerId: remoteSnapshot.ownerId || user.uid,
+        orgName: remoteSnapshot.orgName,
+        customerName: remoteSnapshot.customerName,
+        siteName: remoteSnapshot.siteName,
+        siteLocation: remoteSnapshot.siteLocation,
+        inspectionDate: remoteSnapshot.inspectionDate,
+        assignedTechnician: remoteSnapshot.assignedTechnician,
+        equipmentCategory: remoteSnapshot.equipmentCategory,
+        manufacturer: remoteSnapshot.manufacturer,
+        model: remoteSnapshot.model,
+        serialNumber: remoteSnapshot.serialNumber,
+        installationDate: remoteSnapshot.installationDate,
+        problemDescription: remoteSnapshot.problemDescription,
+        dateFirstObserved: remoteSnapshot.dateFirstObserved,
+        operatingConditions: remoteSnapshot.operatingConditions,
+        errorCodes: remoteSnapshot.errorCodes,
+        observedSymptoms: remoteSnapshot.observedSymptoms,
+        measurements: remoteSnapshot.measurements,
+        structuredMeasurements: remoteSnapshot.structuredMeasurements,
+        isDemoData: remoteSnapshot.isDemoData,
+        actionsPerformed: remoteSnapshot.actionsPerformed,
+        additionalNotes: remoteSnapshot.additionalNotes,
         photos,
-        photoSyncState:
-          (data.photoSyncState as InspectionRecord['photoSyncState']) ||
-          computePhotoSyncState(photos),
-        status: data.status || 'submitted',
-        approvedByUid: String(data.approvedByUid || ''),
-        approvedAt:
-          typeof data.approvedAt?.toDate === 'function'
-            ? data.approvedAt.toDate().toISOString()
-            : typeof data.approvedAt === 'string'
-              ? data.approvedAt
-              : '',
-        reviewNote: String(data.reviewNote || ''),
+        photoSyncState: remoteSnapshot.photoSyncState || computePhotoSyncState(photos),
+        status: remoteSnapshot.status,
+        approvedByUid: remoteSnapshot.approvedByUid,
+        approvedAt: remoteSnapshot.approvedAt,
+        reviewNote: remoteSnapshot.reviewNote,
         syncState: 'synced',
-        version: Number(data.version || 1),
+        version: remoteSnapshot.version,
         aiResults: existing?.aiResults || [],
-        aiSummary: String(data.aiSummary || existing?.aiSummary || ''),
-        lastInferenceSource: data.lastInferenceSource || existing?.lastInferenceSource || 'NONE',
-        createdAt: existing?.createdAt || new Date().toISOString(),
-        updatedAt: new Date().toISOString(),
+        aiSummary: remoteSnapshot.aiSummary || existing?.aiSummary || '',
+        lastInferenceSource: remoteSnapshot.lastInferenceSource || existing?.lastInferenceSource || 'NONE',
+        createdAt: remoteSnapshot.createdAt || existing?.createdAt || new Date().toISOString(),
+        updatedAt: remoteSnapshot.updatedAt || new Date().toISOString(),
       };
       await localStore.saveInspection(merged);
       inspectionsPulled += 1;

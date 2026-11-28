@@ -9,17 +9,23 @@ import {
   Edit3,
   FileText,
   Loader2,
+  RefreshCw,
   Save,
   ShieldAlert,
   Wrench,
 } from 'lucide-react';
 import { useFieldOps } from '../../context/FieldOpsContext';
 import { fetchRemoteInspectionSnapshot } from '../../services/sync/sync-engine';
+import {
+  applyRemoteSnapshotToLocal,
+  buildInspectionConflictSummary,
+} from '../../services/sync/conflict-resolution';
 import type {
   AIResultRecord,
   AITaskType,
   ConfiguredInferenceMode,
   InspectionRecord,
+  RemoteInspectionSnapshot,
 } from '../../types/fieldops';
 import {
   formatShortTimestamp,
@@ -103,9 +109,11 @@ export function InspectionDetailView({
     user,
     readiness,
     defaultInferenceMode,
+    isSyncing,
     runInspectionAI,
     updateInspection,
     createWorkOrder,
+    triggerSyncNow,
     notify,
   } = useFieldOps();
 
@@ -116,9 +124,13 @@ export function InspectionDetailView({
   const [editingResultId, setEditingResultId] = useState<string | null>(null);
   const [editedSummary, setEditedSummary] = useState('');
   const [editedEscalation, setEditedEscalation] = useState('');
-  const [remoteSnapshot, setRemoteSnapshot] = useState<Partial<InspectionRecord> | null>(null);
+  const [remoteSnapshot, setRemoteSnapshot] = useState<RemoteInspectionSnapshot | null>(null);
   const [loadingRemote, setLoadingRemote] = useState(false);
   const [resolvingConflict, setResolvingConflict] = useState(false);
+
+  const conflictSummary = remoteSnapshot
+    ? buildInspectionConflictSummary(inspection, remoteSnapshot)
+    : null;
 
   const handleLoadRemoteConflict = async () => {
     setLoadingRemote(true);
@@ -139,16 +151,17 @@ export function InspectionDetailView({
     if (!remoteSnapshot) return;
     setResolvingConflict(true);
     try {
-      await updateInspection({
-        ...inspection,
-        ...remoteSnapshot,
-        photos: remoteSnapshot.photos ?? [],
-        version: remoteSnapshot.version || inspection.version,
-        syncState: 'synced',
-        syncError: undefined,
+      const replaced = applyRemoteSnapshotToLocal(inspection, remoteSnapshot);
+      await updateInspection(replaced, {
+        queueSync: false,
+        preserveTimestamps: true,
+        clearSyncQueue: true,
       });
       setRemoteSnapshot(null);
-      notify('success', `Accepted remote version (v${remoteSnapshot.version}) for ${inspection.reference}.`);
+      notify(
+        'success',
+        `Accepted remote version (v${remoteSnapshot.version}) for ${inspection.reference}.`
+      );
     } finally {
       setResolvingConflict(false);
     }
@@ -158,14 +171,20 @@ export function InspectionDetailView({
     if (!remoteSnapshot) return;
     setResolvingConflict(true);
     try {
-      await updateInspection({
-        ...inspection,
-        version: remoteSnapshot.version || inspection.version,
-        syncState: 'pending_sync',
-        syncError: undefined,
-      });
+      await updateInspection(
+        {
+          ...inspection,
+          version: remoteSnapshot.version || inspection.version,
+          syncState: 'pending_sync',
+          syncError: undefined,
+        },
+        { queueSync: true }
+      );
       setRemoteSnapshot(null);
-      notify('info', `Preserved local edits on top of remote v${remoteSnapshot.version}. Re-queued for sync.`);
+      notify(
+        'info',
+        `Rebased local edits onto remote v${remoteSnapshot.version} and re-queued for sync.`
+      );
     } finally {
       setResolvingConflict(false);
     }
@@ -383,57 +402,138 @@ export function InspectionDetailView({
             </button>
           </div>
 
-          {remoteSnapshot && (
-            <div className="bg-white border border-red-200 rounded-lg p-4 space-y-3">
-              <div className="text-xs font-semibold text-slate-700">
-                Differing Fields (Local v{inspection.version} vs Remote v{remoteSnapshot.version})
+          {remoteSnapshot && conflictSummary && (
+            <div className="bg-white border border-red-200 rounded-lg p-4 space-y-4">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="text-xs font-semibold text-slate-800">
+                  Comparison: Local v{inspection.version} vs Remote v{remoteSnapshot.version}
+                </div>
+                <span className="font-mono text-[11px] text-slate-500">
+                  {conflictSummary.totalDifferences} difference
+                  {conflictSummary.totalDifferences === 1 ? '' : 's'} detected
+                </span>
               </div>
-              <div className="divide-y divide-slate-100 text-xs">
-                {(
-                  [
-                    ['Customer', inspection.customerName, remoteSnapshot.customerName],
-                    ['Site', inspection.siteName, remoteSnapshot.siteName],
-                    ['Site Location', inspection.siteLocation, remoteSnapshot.siteLocation],
-                    ['Equipment Category', inspection.equipmentCategory, remoteSnapshot.equipmentCategory],
-                    ['Manufacturer', inspection.manufacturer, remoteSnapshot.manufacturer],
-                    ['Model', inspection.model, remoteSnapshot.model],
-                    ['Serial Number', inspection.serialNumber, remoteSnapshot.serialNumber],
-                    ['Operating Conditions', inspection.operatingConditions, remoteSnapshot.operatingConditions],
-                    ['Error Codes', inspection.errorCodes, remoteSnapshot.errorCodes],
-                    ['Status', inspection.status, remoteSnapshot.status],
-                    ['Problem Description', inspection.problemDescription, remoteSnapshot.problemDescription],
-                    ['Observed Symptoms', inspection.observedSymptoms, remoteSnapshot.observedSymptoms],
-                    ['Measurements', inspection.measurements, remoteSnapshot.measurements],
-                    ['Actions Performed', inspection.actionsPerformed, remoteSnapshot.actionsPerformed],
-                    ['Additional Notes', inspection.additionalNotes, remoteSnapshot.additionalNotes],
-                    ['Review Note', inspection.reviewNote || '', remoteSnapshot.reviewNote || ''],
-                  ] as const
-                )
-                  .filter(([, localVal, remoteVal]) => (localVal || '') !== (remoteVal || ''))
-                  .map(([label, localVal, remoteVal]) => (
-                    <div key={label} className="py-2 grid grid-cols-1 md:grid-cols-3 gap-2">
-                      <div className="font-medium text-slate-700">{label}</div>
-                      <div className="bg-amber-50/70 border border-amber-200 rounded p-2 text-slate-800">
-                        <span className="block text-[10px] font-semibold uppercase text-amber-700 mb-0.5">
-                          Local
-                        </span>
-                        {localVal || '—'}
+
+              {conflictSummary.fieldDiffs.length > 0 && (
+                <div className="space-y-1.5">
+                  <div className="text-[11px] font-semibold uppercase tracking-wide text-slate-500">
+                    Record Fields, Approval &amp; AI Metadata
+                  </div>
+                  <div className="divide-y divide-slate-100 text-xs">
+                    {conflictSummary.fieldDiffs.map((diff) => (
+                      <div key={diff.key} className="py-2 grid grid-cols-1 md:grid-cols-3 gap-2">
+                        <div className="font-medium text-slate-700">{diff.label}</div>
+                        <div className="bg-amber-50/70 border border-amber-200 rounded p-2 text-slate-800 break-words">
+                          <span className="block text-[10px] font-semibold uppercase text-amber-700 mb-0.5">
+                            Local
+                          </span>
+                          {diff.localValue || '—'}
+                        </div>
+                        <div className="bg-blue-50/70 border border-blue-200 rounded p-2 text-slate-800 break-words">
+                          <span className="block text-[10px] font-semibold uppercase text-blue-700 mb-0.5">
+                            Remote
+                          </span>
+                          {diff.remoteValue || '—'}
+                        </div>
                       </div>
-                      <div className="bg-blue-50/70 border border-blue-200 rounded p-2 text-slate-800">
-                        <span className="block text-[10px] font-semibold uppercase text-blue-700 mb-0.5">
-                          Remote
-                        </span>
-                        {remoteVal || '—'}
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              {conflictSummary.measurementDiffs.length > 0 && (
+                <div className="space-y-1.5 pt-2 border-t border-slate-100">
+                  <div className="text-[11px] font-semibold uppercase tracking-wide text-slate-500">
+                    Structured Electrical Measurements ({conflictSummary.measurementDiffs.length})
+                  </div>
+                  <div className="divide-y divide-slate-100 text-xs">
+                    {conflictSummary.measurementDiffs.map((mDiff, idx) => (
+                      <div
+                        key={`${mDiff.label}_${idx}`}
+                        className="py-2 grid grid-cols-1 md:grid-cols-3 gap-2"
+                      >
+                        <div className="font-medium text-slate-700">
+                          {mDiff.label}
+                          <span className="block text-[10px] font-mono text-slate-400">
+                            {mDiff.kind.replace('_', ' ')}
+                          </span>
+                        </div>
+                        <div className="bg-amber-50/70 border border-amber-200 rounded p-2 font-mono text-[11px] text-slate-800">
+                          {mDiff.local
+                            ? `${mDiff.local.value} ${mDiff.local.unit}${mDiff.local.point ? ` · ${mDiff.local.point}` : ''}${mDiff.local.condition ? ` (${mDiff.local.condition})` : ''}`
+                            : 'Not present locally'}
+                        </div>
+                        <div className="bg-blue-50/70 border border-blue-200 rounded p-2 font-mono text-[11px] text-slate-800">
+                          {mDiff.remote
+                            ? `${mDiff.remote.value} ${mDiff.remote.unit}${mDiff.remote.point ? ` · ${mDiff.remote.point}` : ''}${mDiff.remote.condition ? ` (${mDiff.remote.condition})` : ''}`
+                            : 'Not present remotely'}
+                        </div>
                       </div>
-                    </div>
-                  ))}
-              </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              {conflictSummary.photoDiffs.length > 0 && (
+                <div className="space-y-1.5 pt-2 border-t border-slate-100">
+                  <div className="text-[11px] font-semibold uppercase tracking-wide text-slate-500">
+                    Photographic Evidence ({conflictSummary.photoDiffs.length})
+                  </div>
+                  <div className="divide-y divide-slate-100 text-xs">
+                    {conflictSummary.photoDiffs.map((pDiff) => (
+                      <div key={pDiff.id} className="py-2 grid grid-cols-1 md:grid-cols-3 gap-2">
+                        <div className="font-mono text-[11px] text-slate-700">
+                          {pDiff.id}
+                          <span className="block text-[10px] text-slate-400">
+                            {pDiff.kind.replace('_', ' ')}
+                          </span>
+                        </div>
+                        <div className="bg-amber-50/70 border border-amber-200 rounded p-2 text-slate-800">
+                          {pDiff.local ? (
+                            <>
+                              <p className="font-medium">{pDiff.local.caption || 'Field photo'}</p>
+                              <p className="text-[10px] font-mono text-slate-500 mt-0.5">
+                                {pDiff.local.uploadState || 'local_only'} ·{' '}
+                                {formatShortTimestamp(pDiff.local.capturedAt)}
+                              </p>
+                            </>
+                          ) : (
+                            'Not present locally'
+                          )}
+                        </div>
+                        <div className="bg-blue-50/70 border border-blue-200 rounded p-2 text-slate-800">
+                          {pDiff.remote ? (
+                            <>
+                              <p className="font-medium">{pDiff.remote.caption || 'Field photo'}</p>
+                              <p className="text-[10px] font-mono text-slate-500 mt-0.5">
+                                {pDiff.remote.uploadState || 'uploaded'} ·{' '}
+                                {formatShortTimestamp(pDiff.remote.capturedAt)}
+                              </p>
+                            </>
+                          ) : (
+                            'Not present remotely'
+                          )}
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              {conflictSummary.localOnlyAiResultCount > 0 && (
+                <div className="bg-amber-50 border border-amber-200 rounded-lg px-3 py-2 text-xs text-amber-900">
+                  Accepting the remote version will clear {conflictSummary.localOnlyAiResultCount}{' '}
+                  local AI analysis item{conflictSummary.localOnlyAiResultCount === 1 ? '' : 's'}{' '}
+                  that no longer match the remote AI summary.
+                </div>
+              )}
+
               <div className="flex flex-wrap items-center justify-end gap-2 pt-2 border-t border-slate-100">
                 <button
                   type="button"
                   onClick={handleAcceptRemote}
                   disabled={resolvingConflict}
-                  className="px-3 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-300 rounded-lg hover:bg-slate-50 disabled:opacity-50"
+                  className="px-3.5 py-2 min-h-[40px] text-xs font-medium text-slate-700 bg-white border border-slate-300 rounded-lg hover:bg-slate-50 disabled:opacity-50"
                 >
                   Accept Remote Version
                 </button>
@@ -442,7 +542,7 @@ export function InspectionDetailView({
                     type="button"
                     onClick={handleKeepLocal}
                     disabled={resolvingConflict}
-                    className="px-3 py-1.5 text-xs font-semibold text-white bg-red-600 hover:bg-red-700 rounded-lg disabled:opacity-50"
+                    className="px-3.5 py-2 min-h-[40px] text-xs font-semibold text-white bg-red-600 hover:bg-red-700 rounded-lg disabled:opacity-50"
                   >
                     Keep Local &amp; Re-Queue Sync
                   </button>
@@ -525,6 +625,32 @@ export function InspectionDetailView({
 
               <div>
                 <h3 className="text-xs font-semibold text-slate-500">Measurements</h3>
+                {inspection.structuredMeasurements && inspection.structuredMeasurements.length > 0 && (
+                  <div className="mt-1.5 mb-2 border border-slate-200 rounded-lg overflow-hidden">
+                    <table className="w-full text-left border-collapse text-xs">
+                      <thead>
+                        <tr className="bg-slate-50 border-b border-slate-200 text-[11px] font-medium text-slate-500">
+                          <th className="py-2 px-3">Reading</th>
+                          <th className="py-2 px-3">Value</th>
+                          <th className="py-2 px-3">Point</th>
+                          <th className="py-2 px-3">Condition</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-100">
+                        {inspection.structuredMeasurements.map((m, idx) => (
+                          <tr key={`${m.label}_${idx}`} className="bg-white">
+                            <td className="py-2 px-3 font-medium text-slate-800">{m.label}</td>
+                            <td className="py-2 px-3 font-mono font-semibold text-slate-900 tabular-nums whitespace-nowrap">
+                              {m.value} {m.unit}
+                            </td>
+                            <td className="py-2 px-3 text-slate-600">{m.point || '—'}</td>
+                            <td className="py-2 px-3 text-slate-600">{m.condition || '—'}</td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
                 <p className="text-sm font-mono text-slate-800 bg-slate-50 border border-slate-200 rounded-lg p-3 mt-1">
                   {inspection.measurements || 'No electrical measurements recorded yet.'}
                 </p>
@@ -550,11 +676,26 @@ export function InspectionDetailView({
 
           {/* Photographic Evidence Gallery */}
           <section className="bg-white border border-slate-200 rounded-xl p-6 space-y-4">
-            <div className="flex items-center justify-between">
+            <div className="flex items-center justify-between gap-2">
               <h2 className="text-base font-semibold text-slate-900">Photographic Evidence</h2>
-              <span className="font-mono text-xs text-slate-500 tabular-nums">
-                {inspection.photos.length} image{inspection.photos.length === 1 ? '' : 's'}
-              </span>
+              <div className="flex items-center gap-3">
+                {inspection.photos.some((p) => p.uploadState !== 'uploaded') &&
+                  readiness.effectiveOnline &&
+                  user.isAuthenticated && (
+                    <button
+                      type="button"
+                      disabled={isSyncing}
+                      onClick={() => triggerSyncNow()}
+                      className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-[11px] font-semibold text-[#2563EB] bg-blue-50 hover:bg-blue-100 border border-blue-200 rounded-lg disabled:opacity-50"
+                    >
+                      <RefreshCw className={`w-3 h-3 ${isSyncing ? 'animate-spin' : ''}`} />
+                      Retry Upload
+                    </button>
+                  )}
+                <span className="font-mono text-xs text-slate-500 tabular-nums">
+                  {inspection.photos.length} image{inspection.photos.length === 1 ? '' : 's'}
+                </span>
+              </div>
             </div>
             {inspection.photos.length === 0 ? (
               <p className="text-xs text-slate-500">No photographs attached to this inspection.</p>
@@ -566,30 +707,51 @@ export function InspectionDetailView({
                     className="border border-slate-200 rounded-lg overflow-hidden bg-slate-50"
                   >
                     <div className="aspect-[4/3] bg-slate-100">
-                      <img
-                        src={photo.dataUrl}
-                        alt={photo.caption || 'Inspection evidence'}
-                        referrerPolicy="no-referrer"
-                        className="w-full h-full object-cover"
-                      />
+                      {photo.dataUrl ? (
+                        <img
+                          src={photo.dataUrl}
+                          alt={photo.caption || 'Inspection evidence'}
+                          referrerPolicy="no-referrer"
+                          className="w-full h-full object-cover"
+                        />
+                      ) : (
+                        <div className="w-full h-full flex items-center justify-center text-xs text-slate-400 px-3 text-center">
+                          Preview unavailable offline
+                        </div>
+                      )}
                     </div>
-                    <figcaption className="p-2.5 text-xs text-slate-600 bg-white border-t border-slate-200 flex items-center justify-between gap-2">
-                      <span className="truncate">{photo.caption || 'Field photograph'}</span>
-                      <span
-                        className={`font-mono text-[10px] shrink-0 ${
-                          photo.uploadState === 'uploaded'
-                            ? 'text-emerald-700'
+                    <figcaption className="p-2.5 text-xs text-slate-600 bg-white border-t border-slate-200 space-y-1">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="truncate font-medium text-slate-800">
+                          {photo.caption || 'Field photograph'}
+                        </span>
+                        <span
+                          className={`font-mono text-[10px] shrink-0 ${
+                            photo.uploadState === 'uploaded'
+                              ? 'text-emerald-700'
+                              : photo.uploadState === 'failed'
+                                ? 'text-red-700 font-semibold'
+                                : 'text-amber-700'
+                          }`}
+                        >
+                          {photo.uploadState === 'uploaded'
+                            ? 'Storage Synced'
                             : photo.uploadState === 'failed'
-                              ? 'text-red-700'
-                              : 'text-amber-700'
-                        }`}
-                      >
-                        {photo.uploadState === 'uploaded'
-                          ? 'Storage Synced'
-                          : photo.uploadState === 'failed'
-                            ? 'Retry Pending'
-                            : 'Local Only'}
-                      </span>
+                              ? 'Upload Failed'
+                              : photo.uploadState === 'uploading'
+                                ? 'Uploading...'
+                                : 'Local Only'}
+                        </span>
+                      </div>
+                      <div className="flex items-center justify-between gap-2 text-[10px] font-mono text-slate-400">
+                        <span>{formatShortTimestamp(photo.capturedAt)}</span>
+                        <span>{photo.mimeType || 'image/jpeg'}</span>
+                      </div>
+                      {photo.uploadError && (
+                        <p className="text-[11px] text-red-700 leading-snug pt-0.5">
+                          {photo.uploadError}
+                        </p>
+                      )}
                     </figcaption>
                   </figure>
                 ))}

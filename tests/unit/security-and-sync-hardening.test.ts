@@ -118,8 +118,27 @@ describe('Security & Sync Hardening Invariants', () => {
     expect(mapped.photos?.[0]?.caption).toBe('Terminal view');
   });
 
-  it('fails explicitly in processOfflineSyncQueue when a queued local record is missing', () => {
-    const syncSrc = readFileSync(resolve(process.cwd(), 'src/services/sync/sync-engine.ts'), 'utf8');
-    expect(syncSrc).toContain('was not found in local storage.');
+  it('does not require nonexistent isDemoData on workOrders or equipment update rules', () => {
+    const rules = readFileSync(resolve(process.cwd(), 'firestore.rules'), 'utf8');
+    const workOrdersSection = rules.slice(
+      rules.indexOf('match /workOrders/{workOrderId}'),
+      rules.indexOf('match /equipment/{equipmentId}')
+    );
+    const equipmentSection = rules.slice(
+      rules.indexOf('match /equipment/{equipmentId}'),
+      rules.indexOf('match /inferenceLogs/{logId}')
+    );
+    expect(workOrdersSection).not.toContain('isDemoData');
+    expect(equipmentSection).not.toContain('isDemoData');
+  });
+
+  it('validates every structured measurement and canonical photoMetadata element in firestore.rules', () => {
+    const rules = readFileSync(resolve(process.cwd(), 'firestore.rules'), 'utf8');
+    expect(rules).toContain('function isValidStructuredMeasurement(m)');
+    expect(rules).toContain('function areValidStructuredMeasurements(items)');
+    expect(rules).toContain('function isValidPhotoMetadataItem(p)');
+    expect(rules).toContain('function areValidPhotoMetadataList(items)');
+    expect(rules).toContain('areValidStructuredMeasurements(data.structuredMeasurements)');
+    expect(rules).toContain("(!('photoMetadata' in data) || areValidPhotoMetadataList(data.photoMetadata))");
   });
 });

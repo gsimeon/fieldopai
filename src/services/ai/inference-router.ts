@@ -280,6 +280,7 @@ export async function executeHybridInference(
           taskLabel,
           mode,
           actualSource: 'FORCED_IN_CLOUD',
+          rawSdkSource: 'server_gemini_api_fallback',
           engine: 'SERVER_GEMINI_API',
           modelLabel: cloudRes.modelLabel,
           durationMs: cloudRes.durationMs,
@@ -303,15 +304,26 @@ export async function executeHybridInference(
           `Local AI is not ready on this device (${probe.availability}) and the device is offline. Your inspection data remains safely stored locally; request Cloud AI once connectivity returns.`
         );
       }
+      const photoOmittedNote =
+        photos.length > 0
+          ? 'Attached inspection photographs were not analysed while offline; run Cloud AI once online for visual inspection.'
+          : undefined;
       try {
         const fbLocal = await deps.runFirebaseAI('ONLY_ON_DEVICE', task, inspectionContext, []);
+        const resolvedSource =
+          fbLocal.actualSource === 'FORCED_ON_DEVICE' ? 'ON_DEVICE' : fbLocal.actualSource;
+        const unverifiedNote =
+          resolvedSource === 'UNVERIFIED'
+            ? 'Firebase AI Logic completed offline, but the SDK did not report a verified execution source (recorded as UNVERIFIED).'
+            : undefined;
         return buildOutcome({
           resultId,
           logId,
           task,
           taskLabel,
           mode,
-          actualSource: 'ON_DEVICE',
+          actualSource: resolvedSource,
+          rawSdkSource: fbLocal.sdkInferenceSource ?? 'undefined',
           engine: 'FIREBASE_AI_LOGIC',
           modelLabel: fbLocal.modelLabel,
           durationMs: fbLocal.durationMs,
@@ -321,6 +333,7 @@ export async function executeHybridInference(
           accountScope,
           inspectionId,
           inspectionReference,
+          fallbackNotice: [unverifiedNote, photoOmittedNote].filter(Boolean).join(' ') || undefined,
         });
       } catch {
         const localRes = await deps.runChromeLocal(task, inspectionContext);
@@ -331,6 +344,7 @@ export async function executeHybridInference(
           taskLabel,
           mode,
           actualSource: 'ON_DEVICE',
+          rawSdkSource: 'chrome_prompt_api_fallback',
           engine: 'CHROME_PROMPT_API',
           modelLabel: localRes.modelLabel,
           durationMs: localRes.durationMs,
@@ -340,6 +354,12 @@ export async function executeHybridInference(
           accountScope,
           inspectionId,
           inspectionReference,
+          fallbackNotice: [
+            'Executed offline via Chrome Prompt API after Firebase AI Logic local adapter error.',
+            photoOmittedNote,
+          ]
+            .filter(Boolean)
+            .join(' '),
         });
       }
     }
@@ -389,6 +409,7 @@ export async function executeHybridInference(
             taskLabel,
             mode,
             actualSource: 'ON_DEVICE',
+            rawSdkSource: 'chrome_prompt_api_fallback',
             engine: 'CHROME_PROMPT_API',
             modelLabel: localRes.modelLabel,
             durationMs: localRes.durationMs,
@@ -418,6 +439,7 @@ export async function executeHybridInference(
         taskLabel,
         mode,
         actualSource: 'IN_CLOUD',
+        rawSdkSource: 'server_gemini_api_fallback',
         engine: 'SERVER_GEMINI_API',
         modelLabel: cloudRes.modelLabel,
         durationMs: cloudRes.durationMs,

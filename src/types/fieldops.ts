@@ -95,12 +95,61 @@ export interface InspectionPhoto {
   uploadError?: string;
 }
 
+export interface SyncedPhotoMetadata {
+  id: string;
+  caption: string;
+  mimeType: 'image/jpeg' | 'image/png' | 'image/webp';
+  capturedAt: string;
+  storagePath: string;
+  downloadUrl: string;
+  uploadState: PhotoUploadState;
+}
+
 export interface StructuredMeasurement {
   label: string;
   value: string;
   unit: string;
   point?: string;
   condition?: string;
+}
+
+export interface RemoteInspectionSnapshot {
+  id: string;
+  reference: string;
+  orgId: string;
+  ownerId: string;
+  orgName: string;
+  customerName: string;
+  siteName: string;
+  siteLocation: string;
+  inspectionDate: string;
+  assignedTechnician: string;
+  equipmentCategory: EquipmentCategory;
+  manufacturer: string;
+  model: string;
+  serialNumber: string;
+  installationDate: string;
+  problemDescription: string;
+  dateFirstObserved: string;
+  operatingConditions: string;
+  errorCodes: string;
+  observedSymptoms: string;
+  measurements: string;
+  structuredMeasurements: StructuredMeasurement[];
+  isDemoData: boolean;
+  actionsPerformed: string;
+  additionalNotes: string;
+  photos: InspectionPhoto[];
+  photoSyncState?: PhotoSyncSummaryState;
+  status: InspectionStatus;
+  approvedByUid: string;
+  approvedAt: string;
+  reviewNote: string;
+  version: number;
+  aiSummary: string;
+  lastInferenceSource: Exclude<VerifiedInferenceSource, 'FAILED'>;
+  createdAt: string;
+  updatedAt: string;
 }
 
 export interface InspectionRecord {

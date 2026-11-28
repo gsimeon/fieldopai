@@ -132,6 +132,8 @@ export function NewInspectionForm({
     ambientTemp: '',
     acLoad: '',
   });
+  const [measurementPoint, setMeasurementPoint] = useState('');
+  const [measurementCondition, setMeasurementCondition] = useState('');
   const [isDemoData, setIsDemoData] = useState(false);
   const [actionsPerformed, setActionsPerformed] = useState('');
   const [additionalNotes, setAdditionalNotes] = useState('');
@@ -172,6 +174,8 @@ export function NewInspectionForm({
     setErrorCodes(restoredDraft.errorCodes || '');
     setObservedSymptoms(restoredDraft.observedSymptoms || '');
     setMeasurements(restoredDraft.measurements || '');
+    setMeasurementPoint(restoredDraft.measurementPoint || '');
+    setMeasurementCondition(restoredDraft.measurementCondition || '');
     setActionsPerformed(restoredDraft.actionsPerformed || '');
     setAdditionalNotes(restoredDraft.additionalNotes || '');
     if (initialPhotos && initialPhotos.length > 0) {
@@ -214,6 +218,8 @@ export function NewInspectionForm({
         errorCodes,
         observedSymptoms,
         measurements,
+        measurementPoint,
+        measurementCondition,
         actionsPerformed,
         additionalNotes,
         photos,
@@ -239,6 +245,8 @@ export function NewInspectionForm({
     errorCodes,
     observedSymptoms,
     measurements,
+    measurementPoint,
+    measurementCondition,
     actionsPerformed,
     additionalNotes,
     photos,
@@ -283,6 +291,8 @@ export function NewInspectionForm({
       ambientTemp: '',
       acLoad: '',
     });
+    setMeasurementPoint('');
+    setMeasurementCondition('');
     setIsDemoData(false);
     setActionsPerformed('');
     setAdditionalNotes('');
@@ -318,6 +328,8 @@ export function NewInspectionForm({
       ambientTemp: '37',
       acLoad: '5.8',
     });
+    setMeasurementPoint('DC busbar & inverter terminals');
+    setMeasurementCondition('Under 5.8 kW load (grid absent)');
     setIsDemoData(true);
     setActionsPerformed('Verified AC output breaker closed and inspected enclosure airflow clearances.');
     setAdditionalNotes('Captured offline at remote site with zero cellular signal.');
@@ -413,12 +425,22 @@ export function NewInspectionForm({
           label: item.label,
           value: structuredReadings[item.key].trim(),
           unit: item.unit,
+          point: measurementPoint.trim(),
+          condition: measurementCondition.trim(),
         }));
 
+      const contextSuffix = [measurementPoint.trim(), measurementCondition.trim()]
+        .filter(Boolean)
+        .join(' — ');
       const formattedStructured = structuredMeasurements
         .map((m) => `${m.label}: ${m.value} ${m.unit}`)
         .join('; ');
-      const combinedMeasurements = [formattedStructured, measurements.trim()]
+      const combinedMeasurements = [
+        formattedStructured
+          ? `${formattedStructured}${contextSuffix ? ` (${contextSuffix})` : ''}`
+          : '',
+        measurements.trim(),
+      ]
         .filter(Boolean)
         .join(' | ');
 
@@ -828,6 +850,29 @@ export function NewInspectionForm({
                 />
               </label>
             ))}
+          </div>
+
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+            <label className="block space-y-1.5">
+              <span className="text-xs font-medium text-slate-700">Measurement Point</span>
+              <input
+                type="text"
+                value={measurementPoint}
+                onChange={(e) => setMeasurementPoint(e.target.value)}
+                placeholder="e.g. DC busbar terminals, String 1 combiner"
+                className="w-full px-3 py-2.5 min-h-[44px] text-sm border border-slate-200 rounded-lg"
+              />
+            </label>
+            <label className="block space-y-1.5">
+              <span className="text-xs font-medium text-slate-700">Operating Condition</span>
+              <input
+                type="text"
+                value={measurementCondition}
+                onChange={(e) => setMeasurementCondition(e.target.value)}
+                placeholder="e.g. Under load (5.8 kW), No-load / at rest, Peak sun"
+                className="w-full px-3 py-2.5 min-h-[44px] text-sm border border-slate-200 rounded-lg"
+              />
+            </label>
           </div>
 
           <label className="block space-y-1.5">

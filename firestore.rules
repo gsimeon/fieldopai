@@ -102,6 +102,82 @@ service cloud.firestore {
         && data.createdAt is timestamp;
     }
 
+    // Strict element-level validation for structured electrical measurements (all elements up to cap of 20)
+    function isValidStructuredMeasurement(m) {
+      return m is map
+        && m.keys().hasAll(['label', 'value', 'unit', 'point', 'condition'])
+        && m.keys().hasOnly(['label', 'value', 'unit', 'point', 'condition'])
+        && m.label is string && m.label.size() >= 1 && m.label.size() <= 80
+        && m.value is string && m.value.size() >= 1 && m.value.size() <= 40
+        && m.unit is string && m.unit.size() <= 24
+        && m.point is string && m.point.size() <= 80
+        && m.condition is string && m.condition.size() <= 80;
+    }
+
+    function areValidStructuredMeasurements(items) {
+      return items is list
+        && items.size() <= 20
+        && (items.size() <= 0 || isValidStructuredMeasurement(items[0]))
+        && (items.size() <= 1 || isValidStructuredMeasurement(items[1]))
+        && (items.size() <= 2 || isValidStructuredMeasurement(items[2]))
+        && (items.size() <= 3 || isValidStructuredMeasurement(items[3]))
+        && (items.size() <= 4 || isValidStructuredMeasurement(items[4]))
+        && (items.size() <= 5 || isValidStructuredMeasurement(items[5]))
+        && (items.size() <= 6 || isValidStructuredMeasurement(items[6]))
+        && (items.size() <= 7 || isValidStructuredMeasurement(items[7]))
+        && (items.size() <= 8 || isValidStructuredMeasurement(items[8]))
+        && (items.size() <= 9 || isValidStructuredMeasurement(items[9]))
+        && (items.size() <= 10 || isValidStructuredMeasurement(items[10]))
+        && (items.size() <= 11 || isValidStructuredMeasurement(items[11]))
+        && (items.size() <= 12 || isValidStructuredMeasurement(items[12]))
+        && (items.size() <= 13 || isValidStructuredMeasurement(items[13]))
+        && (items.size() <= 14 || isValidStructuredMeasurement(items[14]))
+        && (items.size() <= 15 || isValidStructuredMeasurement(items[15]))
+        && (items.size() <= 16 || isValidStructuredMeasurement(items[16]))
+        && (items.size() <= 17 || isValidStructuredMeasurement(items[17]))
+        && (items.size() <= 18 || isValidStructuredMeasurement(items[18]))
+        && (items.size() <= 19 || isValidStructuredMeasurement(items[19]));
+    }
+
+    // Strict element-level validation for canonical photoMetadata objects (all elements up to cap of 20)
+    function isValidPhotoMetadataItem(p) {
+      return p is map
+        && p.keys().hasAll(['id', 'caption', 'mimeType', 'capturedAt', 'storagePath', 'downloadUrl', 'uploadState'])
+        && p.keys().hasOnly(['id', 'caption', 'mimeType', 'capturedAt', 'storagePath', 'downloadUrl', 'uploadState'])
+        && isValidId(p.id)
+        && p.caption is string && p.caption.size() <= 200
+        && p.mimeType in ['image/jpeg', 'image/png', 'image/webp']
+        && p.capturedAt is string && p.capturedAt.size() >= 1 && p.capturedAt.size() <= 64
+        && p.storagePath is string && p.storagePath.size() <= 400
+        && p.downloadUrl is string && p.downloadUrl.size() <= 1000
+        && p.uploadState in ['local_only', 'uploading', 'uploaded', 'failed'];
+    }
+
+    function areValidPhotoMetadataList(items) {
+      return items is list
+        && items.size() <= 20
+        && (items.size() <= 0 || isValidPhotoMetadataItem(items[0]))
+        && (items.size() <= 1 || isValidPhotoMetadataItem(items[1]))
+        && (items.size() <= 2 || isValidPhotoMetadataItem(items[2]))
+        && (items.size() <= 3 || isValidPhotoMetadataItem(items[3]))
+        && (items.size() <= 4 || isValidPhotoMetadataItem(items[4]))
+        && (items.size() <= 5 || isValidPhotoMetadataItem(items[5]))
+        && (items.size() <= 6 || isValidPhotoMetadataItem(items[6]))
+        && (items.size() <= 7 || isValidPhotoMetadataItem(items[7]))
+        && (items.size() <= 8 || isValidPhotoMetadataItem(items[8]))
+        && (items.size() <= 9 || isValidPhotoMetadataItem(items[9]))
+        && (items.size() <= 10 || isValidPhotoMetadataItem(items[10]))
+        && (items.size() <= 11 || isValidPhotoMetadataItem(items[11]))
+        && (items.size() <= 12 || isValidPhotoMetadataItem(items[12]))
+        && (items.size() <= 13 || isValidPhotoMetadataItem(items[13]))
+        && (items.size() <= 14 || isValidPhotoMetadataItem(items[14]))
+        && (items.size() <= 15 || isValidPhotoMetadataItem(items[15]))
+        && (items.size() <= 16 || isValidPhotoMetadataItem(items[16]))
+        && (items.size() <= 17 || isValidPhotoMetadataItem(items[17]))
+        && (items.size() <= 18 || isValidPhotoMetadataItem(items[18]))
+        && (items.size() <= 19 || isValidPhotoMetadataItem(items[19]));
+    }
+
     // Validation Blueprint: Inspection
     function isValidInspection(data) {
       return data.keys().hasAll([
@@ -123,7 +199,7 @@ service cloud.firestore {
           'problemDescription', 'dateFirstObserved', 'operatingConditions',
           'errorCodes', 'observedSymptoms', 'measurements', 'structuredMeasurements',
           'isDemoData', 'actionsPerformed',
-          'additionalNotes', 'photoCount', 'photoCaptions', 'photoStoragePaths',
+          'additionalNotes', 'photoCount', 'photoMetadata', 'photoCaptions', 'photoStoragePaths',
           'photoDownloadUrls', 'photoSyncState', 'status', 'version',
           'aiSummary', 'lastInferenceSource', 'approvedByUid', 'approvedAt',
           'reviewNote', 'createdAt', 'updatedAt'
@@ -149,12 +225,12 @@ service cloud.firestore {
         && data.errorCodes is string && data.errorCodes.size() <= 200
         && data.observedSymptoms is string && data.observedSymptoms.size() <= 2000
         && data.measurements is string && data.measurements.size() <= 1000
-        && data.structuredMeasurements is list && data.structuredMeasurements.size() <= 20
-        && (data.structuredMeasurements.size() == 0 || data.structuredMeasurements[0] is map)
+        && areValidStructuredMeasurements(data.structuredMeasurements)
         && data.isDemoData is bool
         && data.actionsPerformed is string && data.actionsPerformed.size() <= 2000
         && data.additionalNotes is string && data.additionalNotes.size() <= 2000
         && data.photoCount is int && data.photoCount >= 0 && data.photoCount <= 20
+        && (!('photoMetadata' in data) || areValidPhotoMetadataList(data.photoMetadata))
         && data.photoCaptions is list && data.photoCaptions.size() <= 20
         && (data.photoCaptions.size() == 0 || data.photoCaptions[0] is string)
         && data.photoStoragePaths is list && data.photoStoragePaths.size() <= 20
@@ -432,7 +508,7 @@ service cloud.firestore {
                 'serialNumber', 'installationDate', 'problemDescription',
                 'dateFirstObserved', 'operatingConditions', 'errorCodes',
                 'observedSymptoms', 'measurements', 'structuredMeasurements', 'actionsPerformed',
-                'additionalNotes', 'photoCount', 'photoCaptions', 'photoStoragePaths',
+                'additionalNotes', 'photoCount', 'photoMetadata', 'photoCaptions', 'photoStoragePaths',
                 'photoDownloadUrls', 'photoSyncState', 'status', 'version',
                 'aiSummary', 'lastInferenceSource', 'updatedAt'
               ])
@@ -497,7 +573,6 @@ service cloud.firestore {
           && incoming().ownerId == existing().ownerId
           && incoming().inspectionId == existing().inspectionId
           && incoming().createdAt == existing().createdAt
-          && incoming().isDemoData == existing().isDemoData
           && incoming().version == existing().version + 1
           && incoming().updatedAt == request.time
           && (
@@ -548,7 +623,6 @@ service cloud.firestore {
           && incoming().orgId == existing().orgId
           && incoming().ownerId == existing().ownerId
           && incoming().createdAt == existing().createdAt
-          && incoming().isDemoData == existing().isDemoData
           && incoming().version == existing().version + 1
           && incoming().updatedAt == request.time
           && (existing().ownerId == request.auth.uid || isOrgSupervisor(orgId))

@@ -1,8 +1,17 @@
-import { useState } from 'react';
-import { Plus, Search, X } from 'lucide-react';
+import { useMemo, useState } from 'react';
+import { Activity, AlertCircle, ClipboardList, Plus, Search, Wrench, X } from 'lucide-react';
 import { useFieldOps } from '../../context/FieldOpsContext';
-import type { EquipmentCategory, EquipmentRecord } from '../../types/fieldops';
-import { SyncStateLabel } from '../../components/common/StatusIndicators';
+import type {
+  EquipmentCategory,
+  EquipmentRecord,
+  InspectionRecord,
+  WorkOrderRecord,
+} from '../../types/fieldops';
+import {
+  InspectionStatusLabel,
+  PriorityLabel,
+  SyncStateLabel,
+} from '../../components/common/StatusIndicators';
 
 const CATEGORIES: EquipmentCategory[] = [
   'Inverter',
@@ -13,9 +22,49 @@ const CATEGORIES: EquipmentCategory[] = [
   'Other',
 ];
 
+function findLinkedInspections(
+  asset: EquipmentRecord,
+  inspections: InspectionRecord[]
+): InspectionRecord[] {
+  const sn = asset.serialNumber.trim().toLowerCase();
+  const model = asset.model.trim().toLowerCase();
+  const site = asset.siteName.trim().toLowerCase();
+
+  return inspections
+    .filter((i) => {
+      if (sn && i.serialNumber.trim().toLowerCase() === sn) return true;
+      const sameSite = site && i.siteName.trim().toLowerCase() === site;
+      if (!sameSite) return false;
+      if (model && i.model.trim().toLowerCase() === model) return true;
+      return i.equipmentCategory === asset.category;
+    })
+    .sort((a, b) => (b.inspectionDate || b.createdAt).localeCompare(a.inspectionDate || a.createdAt));
+}
+
+function findLinkedWorkOrders(
+  asset: EquipmentRecord,
+  linkedInspections: InspectionRecord[],
+  workOrders: WorkOrderRecord[]
+): WorkOrderRecord[] {
+  const inspectionIds = new Set(linkedInspections.map((i) => i.id));
+  const sn = asset.serialNumber.trim().toLowerCase();
+  const model = asset.model.trim().toLowerCase();
+
+  return workOrders
+    .filter((wo) => {
+      if (inspectionIds.has(wo.inspectionId)) return true;
+      const summary = wo.equipmentSummary.toLowerCase();
+      if (sn && summary.includes(sn)) return true;
+      if (model && summary.includes(model)) return true;
+      return false;
+    })
+    .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+}
+
 export function EquipmentView() {
-  const { user, equipment, inspections, addEquipment, notify } = useFieldOps();
+  const { user, equipment, inspections, workOrders, addEquipment, notify } = useFieldOps();
   const [search, setSearch] = useState('');
+  const [selectedEquipmentId, setSelectedEquipmentId] = useState<string | null>(null);
   const [showModal, setShowModal] = useState(false);
 
   const [category, setCategory] = useState<EquipmentCategory>('Inverter');
@@ -40,12 +89,72 @@ export function EquipmentView() {
     );
   });
 
+  const selectedAsset = useMemo(() => {
+    if (filtered.length === 0) return null;
+    if (selectedEquipmentId) {
+      return filtered.find((e) => e.id === selectedEquipmentId) ?? filtered[0];
+    }
+    return filtered[0];
+  }, [filtered, selectedEquipmentId]);
+
+  const assetHistory = useMemo(() => {
+    if (!selectedAsset) return null;
+    const linkedInspections = findLinkedInspections(selectedAsset, inspections);
+    const linkedWorkOrders = findLinkedWorkOrders(selectedAsset, linkedInspections, workOrders);
+
+    const faultCodes = new Map<string, number>();
+    const historicalMeasurements: Array<{
+      date: string;
+      reference: string;
+      label: string;
+      value: string;
+      unit: string;
+      point: string;
+      condition: string;
+    }> = [];
+
+    for (const ins of linkedInspections) {
+      const code = ins.errorCodes.trim();
+      if (code) {
+        faultCodes.set(code, (faultCodes.get(code) || 0) + 1);
+      }
+      for (const m of ins.structuredMeasurements ?? []) {
+        historicalMeasurements.push({
+          date: ins.inspectionDate || ins.createdAt.slice(0, 10),
+          reference: ins.reference,
+          label: m.label,
+          value: m.value,
+          unit: m.unit,
+          point: m.point || '',
+          condition: m.condition || '',
+        });
+      }
+    }
+
+    const partsList = Array.from(
+      new Set(
+        linkedWorkOrders
+          .flatMap((wo) => wo.requiredParts.split(','))
+          .map((p) => p.trim())
+          .filter(Boolean)
+      )
+    );
+
+    return {
+      linkedInspections,
+      linkedWorkOrders,
+      faultCodes: Array.from(faultCodes.entries()),
+      historicalMeasurements,
+      partsList,
+    };
+  }, [inspections, selectedAsset, workOrders]);
+
   const handleAdd = async () => {
     if (!manufacturer.trim() || !model.trim() || !siteName.trim()) {
       notify('error', 'Manufacturer, model, and site name are required.');
       return;
     }
-    await addEquipment({
+    const created = await addEquipment({
       orgName: user.orgName,
       category,
       manufacturer: manufacturer.trim(),
@@ -57,6 +166,7 @@ export function EquipmentView() {
       installationDate,
       status,
     });
+    setSelectedEquipmentId(created.id);
     setShowModal(false);
     setManufacturer('');
     setModel('');
@@ -79,7 +189,7 @@ export function EquipmentView() {
         <button
           type="button"
           onClick={() => setShowModal(true)}
-          className="inline-flex items-center gap-2 px-4 py-2 text-xs font-semibold text-white bg-[#2563EB] hover:bg-[#1D4ED8] rounded-lg whitespace-nowrap shrink-0"
+          className="inline-flex items-center gap-2 px-4 py-2 min-h-[44px] text-xs font-semibold text-white bg-[#2563EB] hover:bg-[#1D4ED8] rounded-lg whitespace-nowrap shrink-0"
         >
           <Plus className="w-4 h-4" />
           Register Equipment
@@ -113,11 +223,8 @@ export function EquipmentView() {
             </thead>
             <tbody className="divide-y divide-slate-100 text-sm">
               {filtered.map((item) => {
-                const linkedCount = inspections.filter(
-                  (i) =>
-                    (item.serialNumber && i.serialNumber === item.serialNumber) ||
-                    i.siteName === item.siteName
-                ).length;
+                const linkedCount = findLinkedInspections(item, inspections).length;
+                const isSelected = selectedAsset?.id === item.id;
                 const statusColor =
                   item.status === 'Operational'
                     ? 'text-emerald-700'
@@ -125,7 +232,13 @@ export function EquipmentView() {
                       ? 'text-red-700 font-semibold'
                       : 'text-amber-700';
                 return (
-                  <tr key={item.id} className="hover:bg-slate-50/70">
+                  <tr
+                    key={item.id}
+                    onClick={() => setSelectedEquipmentId(item.id)}
+                    className={`cursor-pointer transition-colors ${
+                      isSelected ? 'bg-blue-50/60' : 'hover:bg-slate-50/70'
+                    }`}
+                  >
                     <td className="py-3.5 px-6">
                       <p className="font-medium text-slate-900">
                         {item.manufacturer} {item.model}
@@ -165,6 +278,184 @@ export function EquipmentView() {
           </table>
         </div>
       </div>
+
+      {/* Equipment Service History Panel */}
+      {selectedAsset && assetHistory && (
+        <section className="bg-white border border-slate-200 rounded-xl p-6 space-y-6">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-slate-100 pb-4">
+            <div>
+              <h2 className="text-base font-semibold text-slate-900">
+                Equipment Service History — {selectedAsset.manufacturer} {selectedAsset.model}
+              </h2>
+              <p className="text-xs text-slate-500 mt-0.5">
+                {selectedAsset.customerName} · {selectedAsset.siteName} · S/N:{' '}
+                <span className="font-mono">{selectedAsset.serialNumber || 'Not logged'}</span>
+              </p>
+            </div>
+            <div className="flex flex-wrap items-center gap-4 text-xs font-mono text-slate-600">
+              <span>
+                Inspections: <strong className="text-slate-900">{assetHistory.linkedInspections.length}</strong>
+              </span>
+              <span>
+                Work Orders: <strong className="text-slate-900">{assetHistory.linkedWorkOrders.length}</strong>
+              </span>
+              <span>
+                Fault Codes: <strong className="text-slate-900">{assetHistory.faultCodes.length}</strong>
+              </span>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
+            {/* Chronological Inspection & Fault Recurrence Timeline */}
+            <div className="lg:col-span-7 space-y-4">
+              <div className="flex items-center gap-2 text-xs font-semibold uppercase tracking-wide text-slate-600">
+                <ClipboardList className="w-3.5 h-3.5 text-[#2563EB]" />
+                Linked Inspections &amp; Fault Recurrence
+              </div>
+
+              {assetHistory.faultCodes.length > 0 && (
+                <div className="bg-amber-50/70 border border-amber-200 rounded-lg p-3 text-xs text-amber-950 space-y-1">
+                  <div className="font-semibold flex items-center gap-1.5 text-amber-900">
+                    <AlertCircle className="w-3.5 h-3.5" />
+                    Recorded Fault Codes
+                  </div>
+                  <div className="flex flex-wrap gap-x-4 gap-y-1 font-mono text-[11px]">
+                    {assetHistory.faultCodes.map(([code, count]) => (
+                      <span key={code}>
+                        {code} ({count}×)
+                      </span>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              {assetHistory.linkedInspections.length === 0 ? (
+                <p className="text-xs text-slate-500 bg-slate-50 border border-slate-200 rounded-lg p-4">
+                  No inspections linked to this solar asset yet.
+                </p>
+              ) : (
+                <div className="divide-y divide-slate-100 border border-slate-200 rounded-lg overflow-hidden">
+                  {assetHistory.linkedInspections.map((ins) => (
+                    <div key={ins.id} className="p-3.5 bg-white space-y-1.5">
+                      <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                        <div className="flex items-center gap-2">
+                          <span className="font-mono font-semibold text-slate-900">
+                            {ins.reference}
+                          </span>
+                          <span className="text-slate-300">·</span>
+                          <span className="font-mono text-slate-500">{ins.inspectionDate}</span>
+                          <span className="text-slate-300">·</span>
+                          <span className="text-slate-600">{ins.assignedTechnician}</span>
+                        </div>
+                        <InspectionStatusLabel status={ins.status} />
+                      </div>
+                      <p className="text-xs text-slate-800 leading-relaxed">
+                        {ins.problemDescription}
+                      </p>
+                      {ins.errorCodes && (
+                        <p className="text-[11px] font-mono text-red-700">
+                          Error Codes: {ins.errorCodes}
+                        </p>
+                      )}
+                      {ins.measurements && (
+                        <p className="text-[11px] font-mono text-slate-600">
+                          Measurements: {ins.measurements}
+                        </p>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              )}
+
+              {/* Historical Electrical Measurements */}
+              {assetHistory.historicalMeasurements.length > 0 && (
+                <div className="space-y-2 pt-2">
+                  <div className="flex items-center gap-2 text-xs font-semibold uppercase tracking-wide text-slate-600">
+                    <Activity className="w-3.5 h-3.5 text-[#0F766E]" />
+                    Historical Electrical Readings
+                  </div>
+                  <div className="border border-slate-200 rounded-lg overflow-x-auto">
+                    <table className="w-full text-left border-collapse text-xs">
+                      <thead>
+                        <tr className="bg-slate-50 border-b border-slate-200 text-[11px] font-medium text-slate-500">
+                          <th className="py-2 px-3">Date</th>
+                          <th className="py-2 px-3">Reading</th>
+                          <th className="py-2 px-3">Value</th>
+                          <th className="py-2 px-3">Point / Condition</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-100">
+                        {assetHistory.historicalMeasurements.slice(0, 12).map((row, idx) => (
+                          <tr key={`${row.reference}_${row.label}_${idx}`}>
+                            <td className="py-2 px-3 font-mono text-slate-500 whitespace-nowrap">
+                              {row.date}
+                            </td>
+                            <td className="py-2 px-3 font-medium text-slate-800">{row.label}</td>
+                            <td className="py-2 px-3 font-mono font-semibold text-slate-900 whitespace-nowrap">
+                              {row.value} {row.unit}
+                            </td>
+                            <td className="py-2 px-3 text-slate-600">
+                              {[row.point, row.condition].filter(Boolean).join(' · ') || '—'}
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+              )}
+            </div>
+
+            {/* Linked Work Orders & Parts History */}
+            <div className="lg:col-span-5 space-y-4">
+              <div className="flex items-center gap-2 text-xs font-semibold uppercase tracking-wide text-slate-600">
+                <Wrench className="w-3.5 h-3.5 text-[#0F766E]" />
+                Work Orders &amp; Parts History
+              </div>
+
+              {assetHistory.linkedWorkOrders.length === 0 ? (
+                <p className="text-xs text-slate-500 bg-slate-50 border border-slate-200 rounded-lg p-4">
+                  No work orders recorded for this asset yet.
+                </p>
+              ) : (
+                <div className="divide-y divide-slate-100 border border-slate-200 rounded-lg overflow-hidden">
+                  {assetHistory.linkedWorkOrders.map((wo) => (
+                    <div key={wo.id} className="p-3.5 bg-white space-y-1.5">
+                      <div className="flex items-center justify-between gap-2 text-xs">
+                        <span className="font-mono font-semibold text-slate-900">
+                          {wo.reference}
+                        </span>
+                        <div className="flex items-center gap-2">
+                          <PriorityLabel priority={wo.priority} />
+                          <span className="text-slate-300">·</span>
+                          <span className="font-medium text-slate-700">{wo.status}</span>
+                        </div>
+                      </div>
+                      <p className="text-xs text-slate-800 leading-relaxed">{wo.reportedFault}</p>
+                      {wo.requiredParts && (
+                        <p className="text-[11px] text-slate-600">
+                          <strong className="text-slate-700">Parts / Tools:</strong> {wo.requiredParts}
+                        </p>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              )}
+
+              {assetHistory.partsList.length > 0 && (
+                <div className="bg-slate-50 border border-slate-200 rounded-lg p-3.5 space-y-1.5 text-xs">
+                  <div className="font-semibold text-slate-700">
+                    Parts &amp; Consumables Referenced Across Service History
+                  </div>
+                  <p className="text-slate-600 leading-relaxed">
+                    {assetHistory.partsList.join(' · ')}
+                  </p>
+                </div>
+              )}
+            </div>
+          </div>
+        </section>
+      )}
 
       {showModal && (
         <div className="fixed inset-0 z-50 bg-slate-900/40 flex items-center justify-center p-4">

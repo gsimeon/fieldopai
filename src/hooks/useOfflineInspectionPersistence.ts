@@ -12,6 +12,7 @@ import {
 } from '../services/storage/indexeddb';
 import { computePhotoSyncState } from '../services/storage/photo-storage';
 import {
+  buildSyncQueueKey,
   processOfflineSyncQueue,
   queueEntityForSync,
   type SyncRunSummary,
@@ -36,10 +37,18 @@ export interface InspectionFormDraft {
   errorCodes: string;
   observedSymptoms: string;
   measurements: string;
+  measurementPoint?: string;
+  measurementCondition?: string;
   actionsPerformed: string;
   additionalNotes: string;
   photos: InspectionPhoto[];
   savedAt: string;
+}
+
+export interface PersistInspectionOptions {
+  queueSync?: boolean;
+  preserveTimestamps?: boolean;
+  clearSyncQueue?: boolean;
 }
 
 export interface PersistInspectionResult {
@@ -109,24 +118,28 @@ export function useOfflineInspectionPersistence({
   const persistInspectionRecord = useCallback(
     async (
       record: InspectionRecord,
-      options: { queueSync?: boolean } = {}
+      options: PersistInspectionOptions = {}
     ): Promise<PersistInspectionResult> => {
       const shouldQueue = options.queueSync !== false;
       const timestamp = new Date().toISOString();
 
+      // Keep base version intact on local edits so Firestore's optimistic-locking transaction
+      // compares local base version == remote version and increments atomically on commit.
       const localRecord: InspectionRecord = {
         ...record,
         orgId: record.orgId || orgId,
         accountScope: record.accountScope || accountScope,
-        photoSyncState: computePhotoSyncState(record.photos),
-        version: Math.max(1, (record.version || 0) + 1),
+        photoSyncState: record.photoSyncState || computePhotoSyncState(record.photos),
+        version: Math.max(1, record.version || 1),
         syncState: shouldQueue ? 'pending_sync' : record.syncState,
-        updatedAt: timestamp,
+        updatedAt: options.preserveTimestamps && record.updatedAt ? record.updatedAt : timestamp,
       };
       await localStore.saveInspection(localRecord);
       setLastPersistedAt(timestamp);
 
-      if (shouldQueue) {
+      if (options.clearSyncQueue) {
+        await localStore.removeSyncItem(buildSyncQueueKey('inspection', localRecord.id));
+      } else if (shouldQueue) {
         await queueEntityForSync(
           'inspection',
           localRecord.id,
@@ -156,12 +169,15 @@ export function useOfflineInspectionPersistence({
         const summary = await flushQueuedInspections();
         return {
           persistedLocally: true,
-          queuedForSync: summary.failedCount > 0,
-          syncedToFirestore: summary.syncedCount > 0 && summary.failedCount === 0,
+          queuedForSync: summary.failedCount > 0 || summary.conflictCount > 0,
+          syncedToFirestore:
+            summary.syncedCount > 0 && summary.failedCount === 0 && summary.conflictCount === 0,
           syncError:
-            summary.failedCount > 0
-              ? 'Firestore synchronisation deferred; local record preserved in IndexedDB.'
-              : undefined,
+            summary.conflictCount > 0
+              ? 'Version conflict detected; review local vs remote changes before re-syncing.'
+              : summary.failedCount > 0
+                ? 'Firestore synchronisation deferred; local record preserved in IndexedDB.'
+                : undefined,
         };
       } catch (err) {
         return {

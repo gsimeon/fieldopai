@@ -268,4 +268,57 @@ describe('Hybrid inference router guarantees', () => {
     expect(deps.runFirebaseAI).not.toHaveBeenCalled();
     expect(deps.runServerCloud).not.toHaveBeenCalled();
   });
+
+  it('preserves UNVERIFIED in offline PREFER_ON_DEVICE mode when Firebase SDK omits inferenceSource', async () => {
+    const deps: InferenceDependencies = {
+      runFirebaseAI: vi.fn().mockResolvedValue({
+        output: MOCK_OUTPUT,
+        actualSource: 'UNVERIFIED',
+        sdkInferenceSource: undefined,
+        durationMs: 260,
+        modelLabel: 'Firebase AI Logic (Unverified Source · On-Device)',
+      }),
+      runChromeLocal: vi.fn(),
+      probeLocal: vi.fn().mockResolvedValue({
+        availability: 'available',
+        detail: 'Ready',
+      }),
+      runServerCloud: vi.fn(),
+    };
+
+    const outcome = await executeHybridInference(
+      { ...BASE_PARAMS, mode: 'PREFER_ON_DEVICE', effectiveOnline: false },
+      deps
+    );
+
+    expect(outcome.result.actualSource).toBe('UNVERIFIED');
+    expect(outcome.result.rawSdkSource).toBe('undefined');
+    expect(outcome.fallbackNotice).toMatch(/UNVERIFIED/i);
+    expect(deps.runServerCloud).not.toHaveBeenCalled();
+  });
+
+  it('tags SERVER_GEMINI_API fallback with explicit rawSdkSource when Firebase AI Logic hybrid fails', async () => {
+    const deps: InferenceDependencies = {
+      runFirebaseAI: vi.fn().mockRejectedValue(new Error('Firebase AI Logic API disabled')),
+      runChromeLocal: vi.fn(),
+      probeLocal: vi.fn().mockResolvedValue({
+        availability: 'unavailable',
+        detail: 'Unavailable',
+      }),
+      runServerCloud: vi.fn().mockResolvedValue({
+        output: MOCK_OUTPUT,
+        durationMs: 740,
+        modelLabel: 'gemini-2.5-flash',
+      }),
+    };
+
+    const outcome = await executeHybridInference(
+      { ...BASE_PARAMS, mode: 'PREFER_ON_DEVICE', effectiveOnline: true },
+      deps
+    );
+
+    expect(outcome.result.engine).toBe('SERVER_GEMINI_API');
+    expect(outcome.result.actualSource).toBe('IN_CLOUD');
+    expect(outcome.result.rawSdkSource).toBe('server_gemini_api_fallback');
+  });
 });
