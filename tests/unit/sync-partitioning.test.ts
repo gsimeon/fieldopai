@@ -5,8 +5,10 @@ import {
   LOCAL_GUEST_SCOPE,
 } from '../../src/services/storage/indexeddb';
 import {
+  assertVersionMatch,
   buildDeterministicOrgId,
   buildSyncQueueKey,
+  SyncConflictError,
 } from '../../src/services/sync/sync-engine';
 
 describe('Shared-device account partitioning & sync queue deduplication', () => {
@@ -48,5 +50,12 @@ describe('Shared-device account partitioning & sync queue deduplication', () => 
     const orgId = buildDeterministicOrgId('AbC-123_xyz!@#');
     expect(orgId).toMatch(/^[a-zA-Z0-9_-]+$/);
     expect(orgId).toBe('org_AbC-123_xyz');
+  });
+
+  it('detects sync conflicts when remote version is newer OR older than local base version', () => {
+    expect(() => assertVersionMatch('inspection', 'ins_1', 3, 3)).not.toThrow();
+
+    expect(() => assertVersionMatch('inspection', 'ins_1', 2, 4)).toThrow(SyncConflictError);
+    expect(() => assertVersionMatch('inspection', 'ins_1', 5, 3)).toThrow(SyncConflictError);
   });
 });

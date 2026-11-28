@@ -155,6 +155,7 @@ export interface WorkOrderRecord {
   requiredParts: string;
   supervisorNote: string;
   reviewedBy: string;
+  reviewedByUid?: string;
   syncState: SyncState;
   syncError?: string;
   version: number;

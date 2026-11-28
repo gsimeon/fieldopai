@@ -46,6 +46,16 @@ service firebase.storage {
         && firestore.get(memberDocPath(orgId, request.auth.uid)).data.role == 'supervisor';
     }
 
+    function canAccessInspection(orgId, inspectionId) {
+      return isOrgMember(orgId)
+        && isValidId(inspectionId)
+        && firestore.exists(inspectionDocPath(orgId, inspectionId))
+        && (
+          firestore.get(inspectionDocPath(orgId, inspectionId)).data.ownerId == request.auth.uid
+          || isOrgSupervisor(orgId)
+        );
+    }
+
     function isValidImageUpload() {
       return request.resource != null
         && request.resource.size > 0
@@ -54,19 +64,13 @@ service firebase.storage {
         && request.resource.contentType.matches('image/(jpeg|png|webp)');
     }
 
-    // Organisation-scoped inspection evidence photographs
+    // Organisation-scoped inspection evidence photographs (strictly aligned with Firestore inspection access)
     match /organisations/{orgId}/inspections/{inspectionId}/{fileName} {
-      allow read: if isOrgMember(orgId) && isValidId(inspectionId);
+      allow read: if canAccessInspection(orgId, inspectionId);
 
-      allow create, update: if isOrgMember(orgId)
-        && isValidId(inspectionId)
+      allow create, update: if canAccessInspection(orgId, inspectionId)
         && isValidPhotoFileName(fileName)
-        && isValidImageUpload()
-        && (
-          firestore.exists(inspectionDocPath(orgId, inspectionId))
-          || isOrgSupervisor(orgId)
-          || request.auth.uid != null
-        );
+        && isValidImageUpload();
 
       allow delete: if isOrgSupervisor(orgId) && isValidId(inspectionId);
     }

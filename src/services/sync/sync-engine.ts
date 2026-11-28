@@ -7,6 +7,7 @@ import {
   runTransaction,
   serverTimestamp,
   setDoc,
+  Timestamp,
   where,
   writeBatch,
 } from 'firebase/firestore';
@@ -42,13 +43,24 @@ export class SyncConflictError extends Error {
 
   constructor(entityType: string, entityId: string, localVersion: number, remoteVersion: number) {
     super(
-      `Sync conflict on ${entityType} ${entityId}: remote version (${remoteVersion}) is newer than local version (${localVersion}).`
+      `Sync conflict on ${entityType} ${entityId}: local base version (${localVersion}) does not match remote version (${remoteVersion}).`
     );
     this.name = 'SyncConflictError';
     this.entityType = entityType;
     this.entityId = entityId;
     this.localVersion = localVersion;
     this.remoteVersion = remoteVersion;
+  }
+}
+
+export function assertVersionMatch(
+  entityType: string,
+  entityId: string,
+  localVersion: number,
+  remoteVersion: number
+): void {
+  if (remoteVersion !== localVersion) {
+    throw new SyncConflictError(entityType, entityId, localVersion, remoteVersion);
   }
 }
 
@@ -184,25 +196,23 @@ async function syncInspectionToFirestore(
   photosUploaded: number;
   photosFailed: number;
 }> {
-  // Step 1: Upload local photos to Firebase Storage first (preserving local dataUrl on failure)
-  const photoUploadOutcome = await uploadInspectionPhotosToStorage(orgId, record.id, record.photos);
-  const updatedPhotos = photoUploadOutcome.photos;
-  const photoSyncState = photoUploadOutcome.photoSyncState;
-
   const docRef = doc(db, 'organisations', orgId, 'inspections', record.id);
 
-  const photoCaptions = updatedPhotos
+  const initialCaptions = record.photos
     .slice(0, 20)
     .map((p) => clampString(p.caption || 'Field photo', 180));
-  const photoStoragePaths = updatedPhotos
+  const initialPaths = record.photos
     .slice(0, 20)
     .map((p) => p.storagePath || '')
     .filter((s) => s.length > 0);
-  const photoDownloadUrls = updatedPhotos
+  const initialUrls = record.photos
     .slice(0, 20)
     .map((p) => p.downloadUrl || '')
     .filter((s) => s.length > 0);
+  const initialPhotoSyncState = computePhotoSyncState(record.photos);
 
+  // Step 1: Commit the inspection record transactionally first so storage.rules can verify
+  // firestore.exists(inspectionDocPath) and ownership before accepting photo uploads.
   const txResult = await runTransaction(db, async (tx) => {
     const existingSnap = await tx.get(docRef);
     const localVersion = Math.max(record.version || 1, 1);
@@ -210,9 +220,7 @@ async function syncInspectionToFirestore(
     if (existingSnap.exists()) {
       const existingData = existingSnap.data();
       const remoteVersion = Number(existingData.version || 1);
-      if (remoteVersion > localVersion) {
-        throw new SyncConflictError('inspection', record.id, localVersion, remoteVersion);
-      }
+      assertVersionMatch('inspection', record.id, localVersion, remoteVersion);
       const nextVersion = remoteVersion + 1;
       tx.set(docRef, {
         id: record.id,
@@ -238,11 +246,11 @@ async function syncInspectionToFirestore(
         measurements: clampString(record.measurements, 1000),
         actionsPerformed: clampString(record.actionsPerformed, 2000),
         additionalNotes: clampString(record.additionalNotes, 2000),
-        photoCount: Math.min(20, updatedPhotos.length),
-        photoCaptions,
-        photoStoragePaths,
-        photoDownloadUrls,
-        photoSyncState,
+        photoCount: Math.min(20, record.photos.length),
+        photoCaptions: initialCaptions,
+        photoStoragePaths: initialPaths,
+        photoDownloadUrls: initialUrls,
+        photoSyncState: initialPhotoSyncState,
         status: record.status,
         approvedByUid: clampString(record.approvedByUid || existingData.approvedByUid || '', 128),
         approvedAt: clampString(record.approvedAt || existingData.approvedAt || '', 64),
@@ -283,11 +291,11 @@ async function syncInspectionToFirestore(
       measurements: clampString(record.measurements, 1000),
       actionsPerformed: clampString(record.actionsPerformed, 2000),
       additionalNotes: clampString(record.additionalNotes, 2000),
-      photoCount: Math.min(20, updatedPhotos.length),
-      photoCaptions,
-      photoStoragePaths,
-      photoDownloadUrls,
-      photoSyncState,
+      photoCount: Math.min(20, record.photos.length),
+      photoCaptions: initialCaptions,
+      photoStoragePaths: initialPaths,
+      photoDownloadUrls: initialUrls,
+      photoSyncState: initialPhotoSyncState,
       status: record.status === 'draft' ? 'draft' : 'submitted',
       approvedByUid: '',
       approvedAt: '',
@@ -301,6 +309,46 @@ async function syncInspectionToFirestore(
     return { ownerId: uid, version: 1 };
   });
 
+  // Step 2: Upload pending local photos to Firebase Storage now that the inspection doc exists
+  const photoUploadOutcome = await uploadInspectionPhotosToStorage(orgId, record.id, record.photos);
+  const updatedPhotos = photoUploadOutcome.photos;
+  const photoSyncState = photoUploadOutcome.photoSyncState;
+  let finalVersion = txResult.version;
+
+  if (photoUploadOutcome.uploadedCount > 0 || photoUploadOutcome.failedCount > 0) {
+    const photoCaptions = updatedPhotos
+      .slice(0, 20)
+      .map((p) => clampString(p.caption || 'Field photo', 180));
+    const photoStoragePaths = updatedPhotos
+      .slice(0, 20)
+      .map((p) => p.storagePath || '')
+      .filter((s) => s.length > 0);
+    const photoDownloadUrls = updatedPhotos
+      .slice(0, 20)
+      .map((p) => p.downloadUrl || '')
+      .filter((s) => s.length > 0);
+
+    finalVersion = await runTransaction(db, async (tx) => {
+      const snap = await tx.get(docRef);
+      if (!snap.exists()) return txResult.version;
+      const remoteVer = Number(snap.data().version || txResult.version);
+      if (remoteVer !== txResult.version) {
+        return remoteVer;
+      }
+      const nextVer = remoteVer + 1;
+      tx.update(docRef, {
+        photoCount: Math.min(20, updatedPhotos.length),
+        photoCaptions,
+        photoStoragePaths,
+        photoDownloadUrls,
+        photoSyncState,
+        version: nextVer,
+        updatedAt: serverTimestamp(),
+      });
+      return nextVer;
+    });
+  }
+
   return {
     updatedRecord: {
       ...record,
@@ -308,7 +356,7 @@ async function syncInspectionToFirestore(
       ownerId: txResult.ownerId,
       photos: updatedPhotos,
       photoSyncState,
-      version: txResult.version,
+      version: finalVersion,
       syncState: 'synced',
       syncError: undefined,
     },
@@ -330,9 +378,7 @@ async function syncWorkOrderToFirestore(
     if (existingSnap.exists()) {
       const existingData = existingSnap.data();
       const remoteVersion = Number(existingData.version || 1);
-      if (remoteVersion > localVersion) {
-        throw new SyncConflictError('work_order', record.id, localVersion, remoteVersion);
-      }
+      assertVersionMatch('work_order', record.id, localVersion, remoteVersion);
       const nextVersion = remoteVersion + 1;
       tx.set(docRef, {
         id: record.id,
@@ -350,6 +396,7 @@ async function syncWorkOrderToFirestore(
         requiredParts: clampString(record.requiredParts, 1000),
         supervisorNote: clampString(record.supervisorNote, 1000),
         reviewedBy: clampString(record.reviewedBy, 120),
+        reviewedByUid: clampString(record.reviewedByUid || existingData.reviewedByUid || '', 128),
         version: nextVersion,
         createdAt: existingData.createdAt,
         updatedAt: serverTimestamp(),
@@ -406,9 +453,7 @@ async function syncEquipmentToFirestore(
     if (existingSnap.exists()) {
       const existingData = existingSnap.data();
       const remoteVersion = Number(existingData.version || 1);
-      if (remoteVersion > localVersion) {
-        throw new SyncConflictError('equipment', record.id, localVersion, remoteVersion);
-      }
+      assertVersionMatch('equipment', record.id, localVersion, remoteVersion);
       const nextVersion = remoteVersion + 1;
       tx.set(docRef, {
         id: record.id,
@@ -763,16 +808,30 @@ export async function pullRemoteRecordsForOrganisation(
   return { inspectionsPulled, workOrdersPulled };
 }
 
+function generateSecureInviteCode(): string {
+  const bytes = new Uint8Array(12);
+  if (typeof crypto !== 'undefined' && typeof crypto.getRandomValues === 'function') {
+    crypto.getRandomValues(bytes);
+  } else {
+    throw new Error('Cryptographic random generator is unavailable in this environment.');
+  }
+  const token = Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('').toUpperCase();
+  return `INV_${token}`;
+}
+
 export async function createOrganisationInvite(
   orgId: string,
   orgName: string,
-  role: UserRole = 'technician'
-): Promise<{ inviteCode: string; joinToken: string }> {
+  role: UserRole = 'technician',
+  ttlHours = 24,
+  maxUses = 1
+): Promise<{ inviteCode: string; joinToken: string; expiresAt: string }> {
   const user = auth.currentUser;
   if (!user) {
     throw new Error('Sign in with Google to generate an organisation invite code.');
   }
-  const inviteCode = `INV_${Math.random().toString(36).slice(2, 8).toUpperCase()}`;
+  const inviteCode = generateSecureInviteCode();
+  const expiresAtDate = new Date(Date.now() + Math.max(1, ttlHours) * 60 * 60 * 1000);
   const inviteRef = doc(db, 'organisations', orgId, 'invites', inviteCode);
   await setDoc(inviteRef, {
     code: inviteCode,
@@ -781,9 +840,16 @@ export async function createOrganisationInvite(
     role,
     createdByUid: user.uid,
     active: true,
+    maxUses: Math.min(25, Math.max(1, Math.floor(maxUses))),
+    useCount: 0,
+    expiresAt: Timestamp.fromDate(expiresAtDate),
     createdAt: serverTimestamp(),
   });
-  return { inviteCode, joinToken: `${orgId}:${inviteCode}` };
+  return {
+    inviteCode,
+    joinToken: `${orgId}:${inviteCode}`,
+    expiresAt: expiresAtDate.toISOString(),
+  };
 }
 
 export async function joinOrganisationWithInvite(
@@ -798,36 +864,61 @@ export async function joinOrganisationWithInvite(
     throw new Error('Invalid join code format. Expected "<orgId>:<inviteCode>".');
   }
   const [orgId, inviteCode] = parts;
-  const inviteSnap = await getDoc(doc(db, 'organisations', orgId, 'invites', inviteCode));
-  if (!inviteSnap.exists() || inviteSnap.data().active !== true) {
-    throw new Error('Organisation invite code is invalid or no longer active.');
-  }
-  const inviteData = inviteSnap.data();
-  const role: UserRole = inviteData.role === 'supervisor' ? 'supervisor' : 'technician';
-  const orgName = clampString(String(inviteData.orgName || 'FieldOps Organisation'), 120);
+  const inviteRef = doc(db, 'organisations', orgId, 'invites', inviteCode);
+  const memberRef = doc(db, 'organisations', orgId, 'members', user.uid);
+  const userRef = doc(db, 'users', user.uid);
   const displayName = clampString(user.displayName || 'Field Technician', 120) || 'Field Technician';
 
-  const batch = writeBatch(db);
-  const nowTs = serverTimestamp();
-  batch.set(doc(db, 'organisations', orgId, 'members', user.uid), {
-    uid: user.uid,
-    orgId,
-    displayName,
-    role,
-    inviteCode,
-    joinedAt: nowTs,
-    updatedAt: nowTs,
-  });
-  batch.set(
-    doc(db, 'users', user.uid),
-    {
-      defaultOrgId: orgId,
-      orgName,
-      updatedAt: nowTs,
-    },
-    { merge: true }
-  );
-  await batch.commit();
+  return runTransaction(db, async (tx) => {
+    const inviteSnap = await tx.get(inviteRef);
+    if (!inviteSnap.exists()) {
+      throw new Error('Organisation invite code was not found.');
+    }
+    const inviteData = inviteSnap.data();
+    if (inviteData.active !== true) {
+      throw new Error('Organisation invite code has been revoked or already used.');
+    }
+    const expiresAtMs =
+      inviteData.expiresAt && typeof inviteData.expiresAt.toMillis === 'function'
+        ? inviteData.expiresAt.toMillis()
+        : 0;
+    if (expiresAtMs <= Date.now()) {
+      throw new Error('Organisation invite code has expired.');
+    }
+    const maxUses = Number(inviteData.maxUses || 1);
+    const useCount = Number(inviteData.useCount || 0);
+    if (useCount >= maxUses) {
+      throw new Error('Organisation invite code has reached its maximum number of uses.');
+    }
 
-  return { orgId, orgName, role };
+    const nextUseCount = useCount + 1;
+    const role: UserRole = inviteData.role === 'supervisor' ? 'supervisor' : 'technician';
+    const orgName = clampString(String(inviteData.orgName || 'FieldOps Organisation'), 120);
+    const nowTs = serverTimestamp();
+
+    tx.update(inviteRef, {
+      useCount: nextUseCount,
+      active: nextUseCount < maxUses,
+    });
+    tx.set(memberRef, {
+      uid: user.uid,
+      orgId,
+      displayName,
+      role,
+      inviteCode,
+      joinedAt: nowTs,
+      updatedAt: nowTs,
+    });
+    tx.set(
+      userRef,
+      {
+        defaultOrgId: orgId,
+        orgName,
+        updatedAt: nowTs,
+      },
+      { merge: true }
+    );
+
+    return { orgId, orgName, role };
+  });
 }

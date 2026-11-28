@@ -88,14 +88,17 @@ service cloud.firestore {
 
     // Validation Blueprint: OrganisationInvite
     function isValidInvite(data) {
-      return data.keys().hasAll(['code', 'orgId', 'orgName', 'role', 'createdByUid', 'active', 'createdAt'])
-        && data.keys().hasOnly(['code', 'orgId', 'orgName', 'role', 'createdByUid', 'active', 'createdAt'])
+      return data.keys().hasAll(['code', 'orgId', 'orgName', 'role', 'createdByUid', 'active', 'maxUses', 'useCount', 'expiresAt', 'createdAt'])
+        && data.keys().hasOnly(['code', 'orgId', 'orgName', 'role', 'createdByUid', 'active', 'maxUses', 'useCount', 'expiresAt', 'createdAt'])
         && isValidId(data.code)
         && isValidId(data.orgId)
         && data.orgName is string && data.orgName.size() >= 1 && data.orgName.size() <= 120
         && data.role in ['technician', 'supervisor']
         && isValidId(data.createdByUid)
         && data.active is bool
+        && data.maxUses is int && data.maxUses >= 1 && data.maxUses <= 25
+        && data.useCount is int && data.useCount >= 0 && data.useCount <= data.maxUses
+        && data.expiresAt is timestamp
         && data.createdAt is timestamp;
     }
 
@@ -177,7 +180,7 @@ service cloud.firestore {
           'id', 'reference', 'inspectionId', 'orgId', 'ownerId', 'orgName',
           'equipmentSummary', 'reportedFault', 'assignedTechnician',
           'priority', 'status', 'recommendedSteps', 'requiredParts',
-          'supervisorNote', 'reviewedBy', 'version', 'createdAt', 'updatedAt'
+          'supervisorNote', 'reviewedBy', 'reviewedByUid', 'version', 'createdAt', 'updatedAt'
         ])
         && isValidId(data.id)
         && data.reference is string && data.reference.size() >= 3 && data.reference.size() <= 32
@@ -194,6 +197,7 @@ service cloud.firestore {
         && data.requiredParts is string && data.requiredParts.size() <= 1000
         && data.supervisorNote is string && data.supervisorNote.size() <= 1000
         && data.reviewedBy is string && data.reviewedBy.size() <= 120
+        && (!('reviewedByUid' in data) || (data.reviewedByUid is string && data.reviewedByUid.size() <= 128))
         && data.version is int && data.version >= 1 && data.version <= 100000
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
@@ -316,7 +320,7 @@ service cloud.firestore {
               && incoming().role == 'supervisor'
               && getAfter(/databases/$(database)/documents/organisations/$(orgId)).data.createdByUid == request.auth.uid
             )
-            // Invite / join-code workflow: verified user joins with an active invite matching the role
+            // Invite / join-code workflow: verified user joins with an active, unexpired invite with remaining uses matching the role
             || (
               userId == request.auth.uid
               && 'inviteCode' in incoming()
@@ -324,6 +328,8 @@ service cloud.firestore {
               && isValidId(incoming().inviteCode)
               && exists(/databases/$(database)/documents/organisations/$(orgId)/invites/$(incoming().inviteCode))
               && get(/databases/$(database)/documents/organisations/$(orgId)/invites/$(incoming().inviteCode)).data.active == true
+              && get(/databases/$(database)/documents/organisations/$(orgId)/invites/$(incoming().inviteCode)).data.expiresAt > request.time
+              && get(/databases/$(database)/documents/organisations/$(orgId)/invites/$(incoming().inviteCode)).data.useCount < get(/databases/$(database)/documents/organisations/$(orgId)/invites/$(incoming().inviteCode)).data.maxUses
               && incoming().role == get(/databases/$(database)/documents/organisations/$(orgId)/invites/$(incoming().inviteCode)).data.role
             )
             || isOrgSupervisor(orgId)
@@ -349,16 +355,30 @@ service cloud.firestore {
           && incoming().orgId == orgId
           && incoming().code == inviteCode
           && incoming().createdByUid == request.auth.uid
+          && incoming().useCount == 0
+          && incoming().active == true
+          && incoming().expiresAt > request.time
           && incoming().createdAt == request.time;
-        allow update: if isOrgSupervisor(orgId)
-          && isValidId(inviteCode)
+        allow update: if isValidId(inviteCode)
           && isValidInvite(incoming())
           && incoming().orgId == orgId
           && incoming().code == inviteCode
           && incoming().orgId == existing().orgId
           && incoming().code == existing().code
           && incoming().createdByUid == existing().createdByUid
-          && incoming().createdAt == existing().createdAt;
+          && incoming().createdAt == existing().createdAt
+          && (
+            isOrgSupervisor(orgId)
+            || (
+              isVerified()
+              && existing().active == true
+              && existing().expiresAt > request.time
+              && existing().useCount < existing().maxUses
+              && incoming().useCount == existing().useCount + 1
+              && incoming().active == (incoming().useCount < existing().maxUses)
+              && incoming().diff(existing()).affectedKeys().hasOnly(['useCount', 'active'])
+            )
+          );
         allow delete: if isOrgSupervisor(orgId) && isValidId(inviteCode);
       }
 
@@ -439,6 +459,7 @@ service cloud.firestore {
           && incoming().status in ['Draft', 'Submitted']
           && incoming().supervisorNote == ''
           && incoming().reviewedBy == ''
+          && (!('reviewedByUid' in incoming()) || incoming().reviewedByUid == '')
           && incoming().version == 1
           && incoming().createdAt == request.time
           && incoming().updatedAt == request.time;
@@ -467,10 +488,10 @@ service cloud.firestore {
             ) || (
               isOrgSupervisor(orgId)
               && existing().status != 'Closed'
-              && (incoming().status != 'Closed' || (incoming().reviewedBy.size() > 0 && incoming().supervisorNote.size() > 0))
+              && (incoming().status != 'Closed' || (incoming().reviewedBy.size() > 0 && incoming().supervisorNote.size() > 0 && 'reviewedByUid' in incoming() && incoming().reviewedByUid == request.auth.uid))
               && incoming().diff(existing()).affectedKeys().hasOnly([
                 'status', 'priority', 'supervisorNote', 'reviewedBy',
-                'version', 'updatedAt'
+                'reviewedByUid', 'version', 'updatedAt'
               ])
             )
           );
