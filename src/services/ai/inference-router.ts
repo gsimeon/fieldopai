@@ -106,6 +106,16 @@ function buildOutcome(params: {
     savedToInspection: false,
     technicianEdited: false,
   };
+  const fallbackOccurred = Boolean(
+    params.fallbackNotice ||
+      (params.mode === 'PREFER_ON_DEVICE' &&
+        (params.actualSource === 'IN_CLOUD' || params.actualSource === 'FORCED_IN_CLOUD'))
+  );
+  const fallbackReason = params.fallbackNotice
+    ? params.fallbackNotice.slice(0, 320)
+    : fallbackOccurred
+      ? 'On-device model unavailable; routed to Cloud Gemini.'
+      : '';
   const logEntry: InferenceLogEntry = {
     id: params.logId,
     orgId: params.orgId,
@@ -121,6 +131,8 @@ function buildOutcome(params: {
     modelLabel: params.modelLabel,
     status: 'completed',
     durationMs: params.durationMs,
+    fallbackOccurred,
+    fallbackReason,
     errorMessage: '',
     timestamp,
     syncedToCloud: false,
@@ -413,6 +425,8 @@ export async function executeHybridInference(
           : 'Firebase AI Logic / Hybrid Router',
       status: 'failed',
       durationMs,
+      fallbackOccurred: false,
+      fallbackReason: errorMessage.slice(0, 320),
       errorMessage: errorMessage.slice(0, 500),
       timestamp: new Date().toISOString(),
       syncedToCloud: false,

@@ -24,6 +24,7 @@ import {
   formatShortTimestamp,
   InferenceSourceLabel,
   InspectionStatusLabel,
+  PhotoSyncStateLabel,
   PriorityLabel,
   SyncStateLabel,
 } from '../../components/common/StatusIndicators';
@@ -234,26 +235,16 @@ export function InspectionDetailView({
             <span className="text-slate-300">·</span>
             <InspectionStatusLabel status={inspection.status} />
             <span className="text-slate-300">·</span>
-            <SyncStateLabel state={inspection.syncState} />
+            <SyncStateLabel
+              state={inspection.syncState}
+              isOnline={readiness.effectiveOnline}
+            />
             {inspection.photos.length > 0 && (
               <>
                 <span className="text-slate-300">·</span>
-                <span
-                  className={`text-xs font-medium ${
-                    inspection.photoSyncState === 'synced'
-                      ? 'text-emerald-700'
-                      : inspection.photoSyncState === 'failed'
-                        ? 'text-red-700'
-                        : 'text-amber-700'
-                  }`}
-                >
-                  Photos:{' '}
-                  {inspection.photoSyncState === 'synced'
-                    ? 'Uploaded to Storage'
-                    : inspection.photoSyncState === 'failed'
-                      ? 'Upload Retry Pending'
-                      : 'Local Only'}
-                </span>
+                <PhotoSyncStateLabel
+                  state={inspection.photoSyncState || 'pending'}
+                />
               </>
             )}
           </div>
@@ -601,103 +592,117 @@ export function InspectionDetailView({
                       <PriorityLabel priority={res.output.priorityAssessment} />
                     </div>
 
-                    {/* Safety Disclaimer */}
-                    <div className="bg-amber-50/70 border border-amber-200 rounded-lg px-3.5 py-2.5 flex items-start gap-2 text-xs text-amber-900">
-                      <ShieldAlert className="w-4 h-4 text-amber-700 shrink-0 mt-0.5" />
-                      <span>
-                        Preliminary AI guidance — not a certified electrical diagnosis or safety
-                        approval. Follow LOTO procedures before inspecting equipment.
-                      </span>
-                    </div>
-
-                    {/* Summary */}
-                    <div>
-                      <h4 className="text-xs font-semibold text-slate-500">Engineering Summary</h4>
-                      {isEditing ? (
-                        <textarea
-                          rows={3}
-                          value={editedSummary}
-                          onChange={(e) => setEditedSummary(e.target.value)}
-                          className="w-full mt-1 px-3 py-2 text-sm border border-slate-300 rounded-lg"
-                        />
-                      ) : (
-                        <p className="text-sm text-slate-900 mt-1 leading-relaxed">
-                          {res.output.summary}
-                        </p>
-                      )}
-                    </div>
-
-                    {res.output.photoFindings && (
-                      <div>
-                        <h4 className="text-xs font-semibold text-slate-500">
-                          Visual Evidence Findings
-                        </h4>
-                        <p className="text-sm text-slate-800 mt-1 leading-relaxed">
-                          {res.output.photoFindings}
-                        </p>
+                    {/* 1. SAFETY WARNING (Unmistakable non-diagnostic boundary & LOTO rules) */}
+                    <div className="bg-red-50/80 border border-red-200 rounded-lg p-3.5 space-y-2 text-xs text-red-950">
+                      <div className="flex items-start gap-2">
+                        <ShieldAlert className="w-4 h-4 text-red-700 shrink-0 mt-0.5" />
+                        <div>
+                          <p className="font-semibold text-red-800 uppercase tracking-wide text-[11px]">
+                            Safety Warning — Unverified AI Guidance (Not a Certified Diagnosis)
+                          </p>
+                          <p className="text-red-900 mt-0.5 leading-relaxed">
+                            AI outputs are preliminary hypotheses only. Isolate DC/AC sources,
+                            verify zero energy, and follow LOTO procedures before inspecting
+                            equipment.
+                          </p>
+                        </div>
                       </div>
-                    )}
+                      <ul className="space-y-1 text-red-900 list-disc pl-6">
+                        {res.output.safetyPrecautions.map((s, i) => (
+                          <li key={i}>{s}</li>
+                        ))}
+                      </ul>
+                    </div>
 
-                    {/* Fault Categories & Missing Info */}
-                    <div className="grid grid-cols-1 md:grid-cols-2 gap-4 pt-1">
+                    {/* 2. OBSERVED (Technician Record Snapshot) */}
+                    <div className="bg-slate-50 border border-slate-200 rounded-lg p-3.5 space-y-1">
+                      <h4 className="text-[11px] font-semibold uppercase tracking-wide text-slate-600">
+                        Observed (Technician Record)
+                      </h4>
+                      <p className="text-xs text-slate-800 leading-relaxed">
+                        {inspection.problemDescription}
+                      </p>
+                      <p className="text-[11px] font-mono text-slate-600">
+                        Error codes: {inspection.errorCodes || 'None recorded'} · Measurements:{' '}
+                        {inspection.measurements || 'None recorded'}
+                      </p>
+                    </div>
+
+                    {/* 3. POSSIBLE ISSUE (AI Hypothesis) */}
+                    <div className="space-y-3 border-l-2 border-[#2563EB] pl-3.5">
                       <div>
-                        <h4 className="text-xs font-semibold text-slate-500">
-                          Candidate Fault Categories
+                        <h4 className="text-[11px] font-semibold uppercase tracking-wide text-[#2563EB]">
+                          Possible Issue (AI Hypothesis)
                         </h4>
-                        <ul className="mt-1.5 space-y-1 text-xs text-slate-700 list-disc pl-4">
+                        {isEditing ? (
+                          <textarea
+                            rows={3}
+                            value={editedSummary}
+                            onChange={(e) => setEditedSummary(e.target.value)}
+                            className="w-full mt-1.5 px-3 py-2 text-sm border border-slate-300 rounded-lg"
+                          />
+                        ) : (
+                          <p className="text-sm text-slate-900 mt-1 leading-relaxed">
+                            {res.output.summary}
+                          </p>
+                        )}
+                      </div>
+
+                      {res.output.photoFindings && (
+                        <div>
+                          <p className="text-xs font-semibold text-slate-600">
+                            Visual Photo Notes (Unverified)
+                          </p>
+                          <p className="text-xs text-slate-800 mt-0.5 leading-relaxed">
+                            {res.output.photoFindings}
+                          </p>
+                        </div>
+                      )}
+
+                      <div>
+                        <p className="text-xs font-semibold text-slate-600">
+                          Candidate Fault Categories
+                        </p>
+                        <ul className="mt-1 space-y-1 text-xs text-slate-700 list-disc pl-4">
                           {res.output.potentialFaultCategories.map((f, i) => (
                             <li key={i}>{f}</li>
                           ))}
                         </ul>
                       </div>
-                      <div>
-                        <h4 className="text-xs font-semibold text-slate-500">
-                          Missing Field Information
+                    </div>
+
+                    {/* 4. MISSING EVIDENCE & 5. RECOMMENDED CHECK */}
+                    <div className="grid grid-cols-1 md:grid-cols-2 gap-4 pt-1">
+                      <div className="bg-amber-50/50 border border-amber-200/80 rounded-lg p-3.5">
+                        <h4 className="text-[11px] font-semibold uppercase tracking-wide text-amber-800">
+                          Missing Evidence to Record
                         </h4>
-                        <ul className="mt-1.5 space-y-1 text-xs text-slate-700 list-disc pl-4">
+                        <ul className="mt-1.5 space-y-1 text-xs text-slate-800 list-disc pl-4">
                           {res.output.missingInformation.map((m, i) => (
                             <li key={i}>{m}</li>
                           ))}
                         </ul>
                       </div>
-                    </div>
-
-                    {/* Checklist */}
-                    <div>
-                      <h4 className="text-xs font-semibold text-slate-500">
-                        Preliminary Inspection Checklist
-                      </h4>
-                      <ol className="mt-1.5 space-y-1.5 text-xs text-slate-800 list-decimal pl-4">
-                        {res.output.inspectionChecklist.map((step, i) => (
-                          <li key={i}>{step}</li>
-                        ))}
-                      </ol>
-                    </div>
-
-                    {/* Tools & Safety */}
-                    <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                      <div>
-                        <h4 className="text-xs font-semibold text-slate-500">
-                          Required Tools &amp; Parts
+                      <div className="bg-teal-50/40 border border-teal-200/80 rounded-lg p-3.5">
+                        <h4 className="text-[11px] font-semibold uppercase tracking-wide text-[#0F766E]">
+                          Recommended Check (Non-Live)
                         </h4>
-                        <ul className="mt-1.5 space-y-1 text-xs text-slate-700 list-disc pl-4">
-                          {res.output.requiredToolsAndParts.map((t, i) => (
-                            <li key={i}>{t}</li>
+                        <ol className="mt-1.5 space-y-1.5 text-xs text-slate-800 list-decimal pl-4">
+                          {res.output.inspectionChecklist.map((step, i) => (
+                            <li key={i}>{step}</li>
                           ))}
-                        </ul>
-                      </div>
-                      <div>
-                        <h4 className="text-xs font-semibold text-red-700">Safety Precautions</h4>
-                        <ul className="mt-1.5 space-y-1 text-xs text-red-900 list-disc pl-4">
-                          {res.output.safetyPrecautions.map((s, i) => (
-                            <li key={i}>{s}</li>
-                          ))}
-                        </ul>
+                        </ol>
                       </div>
                     </div>
 
-                    {/* Escalation & Confidence Limitations */}
-                    <div className="pt-3 border-t border-slate-100 space-y-2 text-xs">
+                    {/* Tools & Escalation */}
+                    <div className="pt-3 border-t border-slate-100 space-y-2.5 text-xs">
+                      <div>
+                        <span className="font-semibold text-slate-700">Required Tools &amp; PPE: </span>
+                        <span className="text-slate-700">
+                          {res.output.requiredToolsAndParts.join(' · ')}
+                        </span>
+                      </div>
                       <div>
                         <span className="font-semibold text-slate-700">Escalation: </span>
                         {isEditing ? (

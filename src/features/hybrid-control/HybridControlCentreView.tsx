@@ -547,50 +547,74 @@ export function HybridControlCentreView() {
                   <th className="py-3 px-4">Operation</th>
                   <th className="py-3 px-4">Configured Mode</th>
                   <th className="py-3 px-4">Actual Source</th>
+                  <th className="py-3 px-4">Fallback / Execution Note</th>
                   <th className="py-3 px-4 text-right">Duration</th>
                   <th className="py-3 px-6 text-right">Status</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100 text-xs">
-                {inferenceLogs.map((log) => (
-                  <tr key={log.id} className="hover:bg-slate-50/70">
-                    <td className="py-3 px-6 font-mono text-slate-500 whitespace-nowrap tabular-nums">
-                      {formatShortTimestamp(log.timestamp)}
-                    </td>
-                    <td className="py-3 px-4 font-mono font-semibold text-slate-800 whitespace-nowrap">
-                      {log.inspectionReference}
-                    </td>
-                    <td className="py-3 px-4 text-slate-900 font-medium">
-                      {log.taskLabel}
-                      {log.errorMessage && (
-                        <p className="text-[11px] text-red-700 font-normal mt-0.5 max-w-md truncate">
-                          {log.errorMessage}
-                        </p>
-                      )}
-                    </td>
-                    <td className="py-3 px-4 font-mono text-slate-600 whitespace-nowrap">
-                      {log.configuredMode}
-                    </td>
-                    <td className="py-3 px-4 whitespace-nowrap">
-                      <InferenceSourceLabel source={log.actualSource} />
-                      <div className="text-[10px] font-mono text-slate-400 mt-0.5">
-                        {log.engine || 'FIREBASE_AI_LOGIC'}
-                      </div>
-                    </td>
-                    <td className="py-3 px-4 font-mono text-slate-700 text-right whitespace-nowrap tabular-nums">
-                      {log.durationMs} ms
-                    </td>
-                    <td className="py-3 px-6 text-right whitespace-nowrap">
-                      <span
-                        className={`font-medium ${
-                          log.status === 'completed' ? 'text-emerald-700' : 'text-red-700'
-                        }`}
-                      >
-                        {log.status === 'completed' ? 'Completed' : 'Failed'}
-                      </span>
-                    </td>
-                  </tr>
-                ))}
+                {inferenceLogs.map((log) => {
+                  const fallbackHappened =
+                    log.fallbackOccurred ??
+                    (log.configuredMode === 'PREFER_ON_DEVICE' &&
+                      (log.actualSource === 'IN_CLOUD' || log.actualSource === 'FORCED_IN_CLOUD'));
+                  return (
+                    <tr key={log.id} className="hover:bg-slate-50/70 align-top">
+                      <td className="py-3 px-6 font-mono text-slate-500 whitespace-nowrap tabular-nums">
+                        {formatShortTimestamp(log.timestamp)}
+                      </td>
+                      <td className="py-3 px-4 font-mono font-semibold text-slate-800 whitespace-nowrap">
+                        {log.inspectionReference}
+                      </td>
+                      <td className="py-3 px-4 text-slate-900 font-medium">
+                        {log.taskLabel}
+                      </td>
+                      <td className="py-3 px-4 font-mono text-slate-600 whitespace-nowrap">
+                        {log.configuredMode}
+                      </td>
+                      <td className="py-3 px-4 whitespace-nowrap">
+                        <InferenceSourceLabel source={log.actualSource} />
+                        <div className="text-[10px] font-mono text-slate-400 mt-0.5">
+                          {log.engine || 'FIREBASE_AI_LOGIC'}
+                        </div>
+                      </td>
+                      <td className="py-3 px-4 max-w-xs">
+                        {log.status === 'failed' ? (
+                          <span className="text-red-700 leading-snug block">
+                            No fallback: {log.errorMessage || log.fallbackReason || 'Request rejected'}
+                          </span>
+                        ) : fallbackHappened ? (
+                          <div>
+                            <span className="font-semibold text-amber-800">Fallback occurred</span>
+                            <p className="text-[11px] text-slate-600 mt-0.5 leading-snug">
+                              {log.fallbackReason ||
+                                'Local model unavailable; routed to Cloud Gemini.'}
+                            </p>
+                          </div>
+                        ) : (
+                          <span className="text-slate-500">
+                            {log.actualSource === 'ON_DEVICE' ||
+                            log.actualSource === 'FORCED_ON_DEVICE'
+                              ? 'Direct on-device execution'
+                              : 'Direct cloud execution'}
+                          </span>
+                        )}
+                      </td>
+                      <td className="py-3 px-4 font-mono text-slate-700 text-right whitespace-nowrap tabular-nums">
+                        {log.durationMs} ms
+                      </td>
+                      <td className="py-3 px-6 text-right whitespace-nowrap">
+                        <span
+                          className={`font-medium ${
+                            log.status === 'completed' ? 'text-emerald-700' : 'text-red-700'
+                          }`}
+                        >
+                          {log.status === 'completed' ? 'Completed' : 'Failed'}
+                        </span>
+                      </td>
+                    </tr>
+                  );
+                })}
               </tbody>
             </table>
           </div>

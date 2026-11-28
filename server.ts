@@ -34,6 +34,56 @@ const adminApp = getApps().length
   : initializeApp(firebaseProjectId ? { projectId: firebaseProjectId } : undefined);
 const adminAuth = getAuth(adminApp);
 
+function logOperationalEvent(
+  level: 'info' | 'warn' | 'error',
+  event: string,
+  details: Record<string, string | number | boolean | null> = {}
+) {
+  const payload = JSON.stringify({
+    timestamp: new Date().toISOString(),
+    level,
+    service: 'fieldops-ai-server',
+    event,
+    ...details,
+  });
+  if (level === 'error') {
+    console.error(payload);
+  } else if (level === 'warn') {
+    console.warn(payload);
+  } else {
+    console.log(payload);
+  }
+}
+
+function validateStartupConfig() {
+  const portValid = Number.isInteger(PORT) && PORT > 0 && PORT <= 65535;
+  const geminiConfigured = Boolean(
+    process.env.GEMINI_API_KEY && process.env.GEMINI_API_KEY !== 'MY_GEMINI_API_KEY'
+  );
+  const firebaseConfigured = Boolean(firebaseProjectId);
+
+  if (!portValid) {
+    throw new Error(`Invalid PORT environment configuration: ${process.env.PORT}`);
+  }
+  if (!firebaseConfigured) {
+    logOperationalEvent('warn', 'startup.firebase_project_unconfigured', {
+      authRequired: true,
+    });
+  }
+  if (!geminiConfigured) {
+    logOperationalEvent('warn', 'startup.gemini_key_unconfigured', {
+      cloudModel: CLOUD_MODEL,
+    });
+  }
+  logOperationalEvent('info', 'startup.config_validated', {
+    port: PORT,
+    nodeEnv: process.env.NODE_ENV || 'development',
+    firebaseProjectId: firebaseProjectId || null,
+    geminiConfigured,
+    cloudModel: CLOUD_MODEL,
+  });
+}
+
 function getGenAIClient(): GoogleGenAI {
   const apiKey = process.env.GEMINI_API_KEY;
   if (!apiKey || apiKey === 'MY_GEMINI_API_KEY') {
@@ -276,6 +326,9 @@ async function startServer() {
     const clientIp = req.ip || req.socket.remoteAddress || 'unknown';
     const ipCheck = rateLimiter.check(`ip:${clientIp}`, IP_LIMIT, WINDOW_MS);
     if (!ipCheck.allowed) {
+      logOperationalEvent('warn', 'ai_infer.rate_limited_ip', {
+        retryAfterSec: ipCheck.retryAfterSec,
+      });
       res.setHeader('Retry-After', String(ipCheck.retryAfterSec));
       return res.status(429).json({
         error: 'Too many cloud inference requests from this network. Please retry shortly.',
@@ -285,6 +338,9 @@ async function startServer() {
     // 2. Verify Firebase ID Token (required for all cloud inference requests)
     const verifiedUser = await verifyBearerToken(req);
     if (!verifiedUser) {
+      logOperationalEvent('warn', 'ai_infer.auth_rejected', {
+        hasAuthHeader: Boolean(req.headers.authorization),
+      });
       return res.status(401).json({
         error: 'Authentication required. Sign in with Google to run Cloud AI enrichment.',
       });
@@ -293,6 +349,10 @@ async function startServer() {
     // 3. Per-user rate limiting
     const userCheck = rateLimiter.check(`uid:${verifiedUser.uid}`, USER_LIMIT, WINDOW_MS);
     if (!userCheck.allowed) {
+      logOperationalEvent('warn', 'ai_infer.rate_limited_user', {
+        uid: verifiedUser.uid,
+        retryAfterSec: userCheck.retryAfterSec,
+      });
       res.setHeader('Retry-After', String(userCheck.retryAfterSec));
       return res.status(429).json({
         error: 'Cloud AI rate limit reached for your account. Wait briefly or use On-Device AI.',
@@ -351,6 +411,14 @@ async function startServer() {
       const structured = JSON.parse(rawText);
       const durationMs = Math.round(performance.now() - started);
 
+      logOperationalEvent('info', 'ai_infer.completed', {
+        uid: verifiedUser.uid,
+        task,
+        imageCount: images.length,
+        model: CLOUD_MODEL,
+        durationMs,
+      });
+
       return res.json({
         structured,
         model: CLOUD_MODEL,
@@ -361,7 +429,12 @@ async function startServer() {
     } catch (err) {
       const durationMs = Math.round(performance.now() - started);
       const rawMessage = err instanceof Error ? err.message : 'Unknown error';
-      console.error('[Cloud AI Error]', { uid: verifiedUser.uid, message: rawMessage });
+      logOperationalEvent('error', 'ai_infer.failed', {
+        uid: verifiedUser.uid,
+        task,
+        durationMs,
+        errorCode: rawMessage === 'CLOUD_KEY_UNCONFIGURED' ? 'CLOUD_KEY_UNCONFIGURED' : 'UPSTREAM_ERROR',
+      });
 
       if (rawMessage === 'CLOUD_KEY_UNCONFIGURED') {
         return res.status(503).json({
@@ -399,8 +472,12 @@ async function startServer() {
     });
   }
 
+  validateStartupConfig();
+
   httpServer.listen(PORT, '0.0.0.0', () => {
-    console.log(`FieldOps AI server listening on http://0.0.0.0:${PORT}`);
+    logOperationalEvent('info', 'server.listening', {
+      url: `http://0.0.0.0:${PORT}`,
+    });
   });
 }
 

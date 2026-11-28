@@ -1,5 +1,6 @@
 import {
   AlertCircle,
+  Camera,
   CheckCircle2,
   Clock,
   Cloud,
@@ -7,10 +8,12 @@ import {
   Cpu,
   HardDrive,
   ShieldCheck,
+  UploadCloud,
   WifiOff,
 } from 'lucide-react';
 import type {
   InspectionStatus,
+  PhotoSyncSummaryState,
   SyncState,
   VerifiedInferenceSource,
   WorkOrderPriority,
@@ -33,12 +36,57 @@ export function InspectionStatusLabel({ status }: { status: InspectionStatus }) 
   );
 }
 
-export function SyncStateLabel({ state }: { state: SyncState }) {
+export function SyncStateLabel({
+  state,
+  isOnline = true,
+}: {
+  state: SyncState;
+  isOnline?: boolean;
+}) {
   const config: Record<SyncState, { label: string; color: string; Icon: typeof Cloud }> = {
-    synced: { label: 'Synced', color: 'text-emerald-700', Icon: Cloud },
-    pending_sync: { label: 'Pending Sync', color: 'text-amber-700', Icon: HardDrive },
-    sync_failed: { label: 'Sync Failed', color: 'text-red-700', Icon: AlertCircle },
-    local_only: { label: 'Local Device', color: 'text-slate-600', Icon: CloudOff },
+    synced: { label: 'Synchronised', color: 'text-emerald-700', Icon: Cloud },
+    pending_sync: {
+      label: isOnline ? 'Waiting to synchronise' : 'Waiting for connection',
+      color: 'text-amber-700',
+      Icon: HardDrive,
+    },
+    sync_failed: { label: 'Synchronisation failed', color: 'text-red-700', Icon: AlertCircle },
+    local_only: { label: 'Saved on this device', color: 'text-slate-700', Icon: CloudOff },
+  };
+  const { label, color, Icon } = config[state];
+  return (
+    <span className={`inline-flex items-center gap-1.5 text-xs font-medium whitespace-nowrap ${color}`}>
+      <Icon className="w-3.5 h-3.5 shrink-0" />
+      {label}
+    </span>
+  );
+}
+
+export function PhotoSyncStateLabel({
+  state,
+  isUploading = false,
+}: {
+  state?: PhotoSyncSummaryState;
+  isUploading?: boolean;
+}) {
+  if (isUploading) {
+    return (
+      <span className="inline-flex items-center gap-1.5 text-xs font-medium whitespace-nowrap text-blue-700">
+        <UploadCloud className="w-3.5 h-3.5 shrink-0" />
+        Uploading evidence
+      </span>
+    );
+  }
+  if (!state || state === 'none') {
+    return null;
+  }
+  const config: Record<
+    Exclude<PhotoSyncSummaryState, 'none'>,
+    { label: string; color: string; Icon: typeof Camera }
+  > = {
+    synced: { label: 'Evidence synchronised', color: 'text-emerald-700', Icon: Camera },
+    pending: { label: 'Evidence saved on device', color: 'text-amber-700', Icon: UploadCloud },
+    failed: { label: 'Evidence upload failed', color: 'text-red-700', Icon: AlertCircle },
   };
   const { label, color, Icon } = config[state];
   return (

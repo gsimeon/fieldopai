@@ -194,6 +194,8 @@ export interface InferenceLogEntry {
   modelLabel: string;
   status: 'completed' | 'failed';
   durationMs: number;
+  fallbackOccurred?: boolean;
+  fallbackReason?: string;
   errorMessage: string;
   timestamp: string;
   syncedToCloud: boolean;

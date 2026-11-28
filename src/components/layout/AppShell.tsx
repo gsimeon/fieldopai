@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useState } from 'react';
 import {
   Activity,
   ClipboardCheck,
@@ -8,6 +8,7 @@ import {
   LayoutDashboard,
   LogIn,
   LogOut,
+  MoreHorizontal,
   Plus,
   RefreshCw,
   Settings,
@@ -75,12 +76,40 @@ export function AppShell({
     dismissToast,
   } = useFieldOps();
 
+  const [mobileMoreOpen, setMobileMoreOpen] = useState(false);
+
   const effectiveNavId =
     activeSection === 'new_inspection' || activeSection === 'inspection_detail'
       ? 'inspections'
       : activeSection;
 
   const failedSyncCount = syncQueue.filter((item) => item.lastError).length;
+
+  const MOBILE_PRIMARY_NAV: Array<{
+    id: NavSection;
+    label: string;
+    icon: typeof LayoutDashboard;
+  }> = [
+    { id: 'dashboard', label: 'Overview', icon: LayoutDashboard },
+    { id: 'inspections', label: 'Inspections', icon: ClipboardCheck },
+    { id: 'work_orders', label: 'Work', icon: Wrench },
+    { id: 'hybrid_control', label: 'Hybrid AI', icon: Cpu },
+  ];
+
+  const MOBILE_MORE_NAV: Array<{
+    id: NavSection;
+    label: string;
+    icon: typeof LayoutDashboard;
+  }> = [
+    { id: 'equipment', label: 'Equipment Register', icon: SunMedium },
+    { id: 'reports', label: 'Service Reports', icon: FileText },
+    { id: 'settings', label: 'Settings & Role', icon: Settings },
+  ];
+
+  const isMoreActive =
+    effectiveNavId === 'equipment' ||
+    effectiveNavId === 'reports' ||
+    effectiveNavId === 'settings';
 
   return (
     <div className="min-h-screen flex bg-[#F8FAFC] text-[#0F172A]">
@@ -120,6 +149,7 @@ export function AppShell({
                   key={id}
                   type="button"
                   onClick={() => onNavigate(id)}
+                  aria-current={isActive ? 'page' : undefined}
                   className={`w-full flex items-center justify-between gap-3 px-3 py-2.5 rounded-lg text-sm font-medium transition-colors whitespace-nowrap ${
                     isActive
                       ? 'bg-blue-50 text-[#2563EB]'
@@ -262,23 +292,7 @@ export function AppShell({
           </div>
         </header>
 
-        {/* Mobile Compact Nav */}
-        <div className="no-print lg:hidden bg-white border-b border-slate-200 px-4 py-2 overflow-x-auto flex items-center gap-2">
-          {NAV_ITEMS.map(({ id, label }) => (
-            <button
-              key={id}
-              type="button"
-              onClick={() => onNavigate(id)}
-              className={`px-3 py-1.5 text-xs font-medium rounded-md whitespace-nowrap shrink-0 ${
-                effectiveNavId === id
-                  ? 'bg-blue-50 text-[#2563EB]'
-                  : 'text-slate-600 hover:bg-slate-50'
-              }`}
-            >
-              {label}
-            </button>
-          ))}
-        </div>
+        {/* Mobile navigation moved to fixed thumb-friendly bottom bar below */}
 
         {/* Persistent Offline Banner */}
         {!readiness.effectiveOnline && (
@@ -357,7 +371,7 @@ export function AppShell({
 
         {/* Toast Notification */}
         {toast && (
-          <div className="no-print fixed bottom-5 right-5 z-50 max-w-md bg-white border border-slate-200 shadow-lg rounded-xl px-4 py-3 flex items-start gap-3">
+          <div className="no-print fixed bottom-20 lg:bottom-5 right-4 lg:right-5 z-50 max-w-md bg-white border border-slate-200 shadow-lg rounded-xl px-4 py-3 flex items-start gap-3">
             <div
               className={`text-sm ${
                 toast.tone === 'error'
@@ -383,9 +397,123 @@ export function AppShell({
         )}
 
         {/* Main Viewport */}
-        <main className="flex-1 p-6 lg:p-8 max-w-[1440px] w-full mx-auto">
+        <main className="flex-1 p-4 sm:p-6 lg:p-8 pb-24 lg:pb-8 max-w-[1440px] w-full mx-auto">
           {children}
         </main>
+
+        {/* Mobile Secondary Menu Drawer */}
+        {mobileMoreOpen && (
+          <div
+            className="no-print lg:hidden fixed inset-0 z-40 bg-slate-900/35 flex items-end"
+            onClick={() => setMobileMoreOpen(false)}
+          >
+            <div
+              className="w-full bg-white rounded-t-2xl border-t border-slate-200 p-4 pb-20 space-y-2"
+              onClick={(e) => e.stopPropagation()}
+            >
+              <div className="flex items-center justify-between pb-2 border-b border-slate-100">
+                <span className="text-xs font-semibold text-slate-700">
+                  {user.orgName} · {user.role === 'supervisor' ? 'Supervisor' : 'Technician'}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setMobileMoreOpen(false)}
+                  aria-label="Close navigation menu"
+                  className="p-1.5 text-slate-500 hover:text-slate-900"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+              {MOBILE_MORE_NAV.map(({ id, label, icon: Icon }) => (
+                <button
+                  key={id}
+                  type="button"
+                  onClick={() => {
+                    setMobileMoreOpen(false);
+                    onNavigate(id);
+                  }}
+                  aria-current={effectiveNavId === id ? 'page' : undefined}
+                  className={`w-full min-h-[48px] flex items-center gap-3 px-3 py-2.5 rounded-lg text-sm font-medium ${
+                    effectiveNavId === id
+                      ? 'bg-blue-50 text-[#2563EB]'
+                      : 'text-slate-700 hover:bg-slate-50'
+                  }`}
+                >
+                  <Icon className="w-4 h-4 shrink-0" />
+                  <span>{label}</span>
+                </button>
+              ))}
+              <div className="pt-2 border-t border-slate-100">
+                {user.isAuthenticated ? (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setMobileMoreOpen(false);
+                      signOut();
+                    }}
+                    className="w-full min-h-[44px] inline-flex items-center justify-center gap-2 px-3 py-2 text-xs font-medium text-slate-700 bg-slate-50 border border-slate-200 rounded-lg"
+                  >
+                    <LogOut className="w-3.5 h-3.5" />
+                    Sign Out ({user.email.split('@')[0]})
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setMobileMoreOpen(false);
+                      signIn();
+                    }}
+                    className="w-full min-h-[44px] inline-flex items-center justify-center gap-2 px-3 py-2 text-xs font-semibold text-white bg-[#2563EB] rounded-lg"
+                  >
+                    <LogIn className="w-3.5 h-3.5" />
+                    Sign In to Sync Cloud
+                  </button>
+                )}
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* Fixed Thumb-Friendly Mobile Bottom Navigation Bar */}
+        <nav
+          aria-label="Mobile Field Navigation"
+          className="no-print lg:hidden fixed bottom-0 inset-x-0 z-30 bg-white border-t border-slate-200 px-2 py-1 grid grid-cols-5 gap-1"
+        >
+          {MOBILE_PRIMARY_NAV.map(({ id, label, icon: Icon }) => {
+            const isActive = effectiveNavId === id;
+            return (
+              <button
+                key={id}
+                type="button"
+                onClick={() => {
+                  setMobileMoreOpen(false);
+                  onNavigate(id);
+                }}
+                aria-current={isActive ? 'page' : undefined}
+                className={`min-h-[52px] flex flex-col items-center justify-center gap-1 rounded-lg text-[11px] font-medium transition-colors relative ${
+                  isActive ? 'text-[#2563EB] bg-blue-50/70' : 'text-slate-600'
+                }`}
+              >
+                <Icon className="w-4 h-4 shrink-0" />
+                <span className="truncate max-w-full px-0.5">{label}</span>
+                {id === 'hybrid_control' && syncQueue.length > 0 && (
+                  <span className="absolute top-1.5 right-3 w-2 h-2 rounded-full bg-amber-500" />
+                )}
+              </button>
+            );
+          })}
+          <button
+            type="button"
+            onClick={() => setMobileMoreOpen((prev) => !prev)}
+            aria-expanded={mobileMoreOpen}
+            className={`min-h-[52px] flex flex-col items-center justify-center gap-1 rounded-lg text-[11px] font-medium transition-colors ${
+              isMoreActive || mobileMoreOpen ? 'text-[#2563EB] bg-blue-50/70' : 'text-slate-600'
+            }`}
+          >
+            <MoreHorizontal className="w-4 h-4 shrink-0" />
+            <span>More</span>
+          </button>
+        </nav>
       </div>
     </div>
   );

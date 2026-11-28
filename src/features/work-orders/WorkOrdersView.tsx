@@ -19,9 +19,10 @@ import {
   SyncStateLabel,
   WorkOrderStatusLabel,
 } from '../../components/common/StatusIndicators';
+import { canTransitionWorkOrder } from '../../services/governance/work-order-rules';
 
 export function WorkOrdersView() {
-  const { user, workOrders, inspections, createWorkOrder, updateWorkOrder, notify } =
+  const { user, readiness, workOrders, inspections, createWorkOrder, updateWorkOrder, notify } =
     useFieldOps();
 
   const [selectedId, setSelectedId] = useState<string | null>(workOrders[0]?.id || null);
@@ -45,15 +46,9 @@ export function WorkOrdersView() {
   const isSupervisor = user.role === 'supervisor';
 
   const handleTransition = async (wo: WorkOrderRecord, nextStatus: WorkOrderStatus) => {
-    if (wo.status === 'Closed') {
-      notify('warning', 'Closed work orders are locked against further edits.');
-      return;
-    }
-    if ((nextStatus === 'Closed' || nextStatus === 'Resolved') && !isSupervisor) {
-      notify(
-        'error',
-        'Role restriction: A technician cannot close work that requires supervisor approval.'
-      );
+    const decision = canTransitionWorkOrder(user.role, wo.status, nextStatus);
+    if (!decision.allowed) {
+      notify(wo.status === 'Closed' ? 'warning' : 'error', decision.reason || 'Action not permitted.');
       return;
     }
 
@@ -211,7 +206,10 @@ export function WorkOrdersView() {
                         </td>
                         <td className="py-3.5 px-5 text-right">
                           <span className="inline-flex justify-end">
-                            <SyncStateLabel state={wo.syncState} />
+                            <SyncStateLabel
+                              state={wo.syncState}
+                              isOnline={readiness.effectiveOnline}
+                            />
                           </span>
                         </td>
                       </tr>
