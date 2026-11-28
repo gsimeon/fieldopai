@@ -244,10 +244,13 @@ export function classifyFirebaseInferenceSource(
   mode: ConfiguredInferenceMode,
   sdkSource: InferenceSource | undefined
 ): Exclude<VerifiedInferenceSource, 'NONE' | 'FAILED'> {
-  if (mode === 'ONLY_ON_DEVICE') return 'FORCED_ON_DEVICE';
-  if (mode === 'ONLY_IN_CLOUD') return 'FORCED_IN_CLOUD';
-  if (sdkSource === InferenceSource.ON_DEVICE) return 'ON_DEVICE';
-  return 'IN_CLOUD';
+  if (sdkSource === InferenceSource.ON_DEVICE) {
+    return mode === 'ONLY_ON_DEVICE' ? 'FORCED_ON_DEVICE' : 'ON_DEVICE';
+  }
+  if (sdkSource === InferenceSource.IN_CLOUD) {
+    return mode === 'ONLY_IN_CLOUD' ? 'FORCED_IN_CLOUD' : 'IN_CLOUD';
+  }
+  return 'UNVERIFIED';
 }
 
 export async function runFirebaseAILogicInference(
@@ -295,6 +298,8 @@ export async function runFirebaseAILogicInference(
     durationMs: Math.round(performance.now() - started),
     modelLabel: ranOnDevice
       ? 'Firebase AI Logic (On-Device Gemini Nano)'
-      : `Firebase AI Logic (${FIREBASE_CLOUD_MODEL})`,
+      : actualSource === 'UNVERIFIED'
+        ? `Firebase AI Logic (Unverified Source · ${FIREBASE_CLOUD_MODEL})`
+        : `Firebase AI Logic (${FIREBASE_CLOUD_MODEL})`,
   };
 }

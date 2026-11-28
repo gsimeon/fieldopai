@@ -79,12 +79,13 @@ export function useOfflineInspectionPersistence({
 
   const flushQueuedInspections = useCallback(async (): Promise<SyncRunSummary> => {
     if (flushingRef.current) {
-      return { syncedCount: 0, failedCount: 0, photosUploaded: 0, photosFailed: 0 };
+      return { syncedCount: 0, failedCount: 0, conflictCount: 0, photosUploaded: 0, photosFailed: 0 };
     }
     if (!effectiveOnline || !isAuthenticated) {
       return {
         syncedCount: 0,
         failedCount: 0,
+        conflictCount: 0,
         photosUploaded: 0,
         photosFailed: 0,
         skippedReason: !effectiveOnline

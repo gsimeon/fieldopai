@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { LogIn, LogOut, Save, ShieldCheck } from 'lucide-react';
+import { AlertTriangle, Copy, LogIn, LogOut, Save, ShieldCheck, UserPlus } from 'lucide-react';
 import { useFieldOps } from '../../context/FieldOpsContext';
 import type { ConfiguredInferenceMode, UserRole } from '../../types/fieldops';
 
@@ -7,18 +7,51 @@ export function SettingsView() {
   const {
     user,
     readiness,
+    syncQueue,
     defaultInferenceMode,
     setDefaultInferenceMode,
     updateOrganisationSettings,
+    generateOrgInvite,
+    joinOrgWithToken,
     signIn,
     signOut,
+    notify,
   } = useFieldOps();
 
   const [orgName, setOrgName] = useState(user.orgName);
   const [localRole, setLocalRole] = useState<UserRole>(user.role);
+  const [generatedToken, setGeneratedToken] = useState<string | null>(null);
+  const [joinTokenInput, setJoinTokenInput] = useState('');
+  const [teamBusy, setTeamBusy] = useState(false);
 
   const handleSave = async () => {
     await updateOrganisationSettings(orgName, localRole);
+  };
+
+  const handleGenerateInvite = async () => {
+    setTeamBusy(true);
+    try {
+      const { joinToken } = await generateOrgInvite('technician');
+      setGeneratedToken(joinToken);
+      notify('success', 'Technician invite code generated.');
+    } catch (err) {
+      notify('error', err instanceof Error ? err.message : 'Unable to generate invite code.');
+    } finally {
+      setTeamBusy(false);
+    }
+  };
+
+  const handleJoinOrg = async () => {
+    if (!joinTokenInput.trim()) return;
+    setTeamBusy(true);
+    try {
+      await joinOrgWithToken(joinTokenInput);
+      setJoinTokenInput('');
+    } catch (err) {
+      notify('error', err instanceof Error ? err.message : 'Unable to join organisation.');
+    } finally {
+      setTeamBusy(false);
+    }
   };
 
   return (
@@ -182,17 +215,93 @@ export function SettingsView() {
         </div>
       </section>
 
-      {/* Data & Privacy Architecture */}
-      <section className="bg-white border border-slate-200 rounded-xl p-6 space-y-2">
+      {/* Team Onboarding (Invite / Join Organisation) */}
+      <section className="bg-white border border-slate-200 rounded-xl p-6 space-y-4">
+        <div className="flex items-start gap-2">
+          <UserPlus className="w-4 h-4 text-[#2563EB] mt-0.5 shrink-0" />
+          <div>
+            <h2 className="text-base font-semibold text-slate-900">
+              Team Onboarding &amp; Organisation Join
+            </h2>
+            <p className="text-xs text-slate-500 mt-0.5">
+              Supervisors can generate an invite code for technicians on other devices to join this
+              organisation (<span className="font-mono">{user.orgId}</span>).
+            </p>
+          </div>
+        </div>
+
+        {user.isAuthenticated && user.role === 'supervisor' && (
+          <div className="space-y-2">
+            <button
+              type="button"
+              disabled={teamBusy}
+              onClick={handleGenerateInvite}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-white bg-[#0F766E] hover:bg-teal-800 disabled:opacity-50 rounded-lg"
+            >
+              Generate Technician Invite Code
+            </button>
+            {generatedToken && (
+              <div className="flex items-center justify-between gap-2 p-2.5 bg-slate-50 border border-slate-200 rounded-lg">
+                <code className="text-xs font-mono text-slate-800 break-all">{generatedToken}</code>
+                <button
+                  type="button"
+                  onClick={() => {
+                    navigator.clipboard?.writeText(generatedToken);
+                    notify('info', 'Invite code copied to clipboard.');
+                  }}
+                  className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium text-slate-700 bg-white border border-slate-200 rounded hover:bg-slate-100 shrink-0"
+                >
+                  <Copy className="w-3 h-3" />
+                  Copy
+                </button>
+              </div>
+            )}
+          </div>
+        )}
+
+        {user.isAuthenticated && (
+          <div className="flex flex-col sm:flex-row gap-2">
+            <input
+              type="text"
+              value={joinTokenInput}
+              onChange={(e) => setJoinTokenInput(e.target.value)}
+              placeholder="Paste invite token (org_...:INV_...)"
+              className="flex-1 px-3 py-2 text-xs font-mono border border-slate-200 rounded-lg"
+            />
+            <button
+              type="button"
+              disabled={teamBusy || !joinTokenInput.trim()}
+              onClick={handleJoinOrg}
+              className="inline-flex items-center justify-center px-4 py-2 text-xs font-semibold text-white bg-[#2563EB] hover:bg-[#1D4ED8] disabled:opacity-50 rounded-lg whitespace-nowrap"
+            >
+              Join Organisation
+            </button>
+          </div>
+        )}
+      </section>
+
+      {/* Data & Privacy Architecture + Shared-Device Warning */}
+      <section className="bg-white border border-slate-200 rounded-xl p-6 space-y-3">
         <div className="flex items-center gap-2 text-sm font-semibold text-slate-900">
           <ShieldCheck className="w-4 h-4 text-[#0F766E]" />
-          Data Privacy &amp; Offline Preservation Policy
+          Data Privacy &amp; Shared-Device Safety
         </div>
+        {syncQueue.length > 0 && (
+          <div className="flex items-start gap-2.5 p-3 rounded-lg bg-amber-50 border border-amber-200 text-xs text-amber-900">
+            <AlertTriangle className="w-4 h-4 text-amber-700 shrink-0 mt-0.5" />
+            <span>
+              <strong>{syncQueue.length}</strong> unsynchronised record
+              {syncQueue.length === 1 ? '' : 's'} remain in local IndexedDB for this account.
+              Synchronise before signing out or handing over a shared field tablet.
+            </span>
+          </div>
+        )}
         <p className="text-xs text-slate-600 leading-relaxed">
           All inspection observations and field photographs are persisted locally in browser
-          IndexedDB first. Failed cloud synchronisations never delete local records. Firestore
-          security rules isolate user PII, enforce owner-scoped access, and prevent non-supervisors
-          from closing work orders requiring supervisor approval.
+          IndexedDB first, partitioned by account scope. Failed cloud synchronisations and version
+          conflicts never delete local records. Firestore and Storage security rules isolate user
+          PII, enforce organisation-scoped access, and prevent non-supervisors from approving
+          inspections or closing work orders.
         </p>
       </section>
     </div>

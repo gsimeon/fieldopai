@@ -10,7 +10,7 @@ export type EquipmentCategory =
 
 export type InspectionStatus = 'draft' | 'submitted' | 'under_review' | 'approved';
 
-export type SyncState = 'synced' | 'pending_sync' | 'sync_failed' | 'local_only';
+export type SyncState = 'synced' | 'pending_sync' | 'sync_failed' | 'local_only' | 'conflict';
 
 export type PhotoUploadState = 'local_only' | 'uploading' | 'uploaded' | 'failed';
 
@@ -37,6 +37,7 @@ export type VerifiedInferenceSource =
   | 'IN_CLOUD'
   | 'FORCED_ON_DEVICE'
   | 'FORCED_IN_CLOUD'
+  | 'UNVERIFIED'
   | 'FAILED';
 
 export type InferenceEngine =
@@ -72,6 +73,7 @@ export interface AIResultRecord {
   taskLabel: string;
   configuredMode: ConfiguredInferenceMode;
   actualSource: Exclude<VerifiedInferenceSource, 'NONE' | 'FAILED'>;
+  rawSdkSource?: string;
   engine: InferenceEngine;
   modelLabel: string;
   durationMs: number;
@@ -122,6 +124,9 @@ export interface InspectionRecord {
   photos: InspectionPhoto[];
   photoSyncState?: PhotoSyncSummaryState;
   status: InspectionStatus;
+  approvedByUid?: string;
+  approvedAt?: string;
+  reviewNote?: string;
   syncState: SyncState;
   syncError?: string;
   version: number;
@@ -190,6 +195,7 @@ export interface InferenceLogEntry {
   taskLabel: string;
   configuredMode: ConfiguredInferenceMode;
   actualSource: VerifiedInferenceSource;
+  rawSdkSource?: string;
   engine: InferenceEngine;
   modelLabel: string;
   status: 'completed' | 'failed';
@@ -232,6 +238,7 @@ export interface EnvironmentReadiness {
   firebaseAiLogicDetail: string;
   appCheckStatus: AppCheckStatus;
   appCheckDetail: string;
+  appCheckEnforced: boolean;
   storageBucket: string;
   localAvailability: LocalModelAvailability;
   localDownloadProgress: number | null;

@@ -76,13 +76,27 @@ service cloud.firestore {
     // Validation Blueprint: OrganisationMember
     function isValidOrganisationMember(data) {
       return data.keys().hasAll(['uid', 'orgId', 'displayName', 'role', 'joinedAt', 'updatedAt'])
-        && data.keys().hasOnly(['uid', 'orgId', 'displayName', 'role', 'joinedAt', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'orgId', 'displayName', 'role', 'joinedAt', 'updatedAt', 'inviteCode'])
         && isValidId(data.uid)
         && isValidId(data.orgId)
         && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 120
         && data.role in ['technician', 'supervisor']
+        && (!('inviteCode' in data) || isValidId(data.inviteCode))
         && data.joinedAt is timestamp
         && data.updatedAt is timestamp;
+    }
+
+    // Validation Blueprint: OrganisationInvite
+    function isValidInvite(data) {
+      return data.keys().hasAll(['code', 'orgId', 'orgName', 'role', 'createdByUid', 'active', 'createdAt'])
+        && data.keys().hasOnly(['code', 'orgId', 'orgName', 'role', 'createdByUid', 'active', 'createdAt'])
+        && isValidId(data.code)
+        && isValidId(data.orgId)
+        && data.orgName is string && data.orgName.size() >= 1 && data.orgName.size() <= 120
+        && data.role in ['technician', 'supervisor']
+        && isValidId(data.createdByUid)
+        && data.active is bool
+        && data.createdAt is timestamp;
     }
 
     // Validation Blueprint: Inspection
@@ -95,7 +109,8 @@ service cloud.firestore {
           'errorCodes', 'observedSymptoms', 'measurements', 'actionsPerformed',
           'additionalNotes', 'photoCount', 'photoCaptions', 'photoStoragePaths',
           'photoDownloadUrls', 'photoSyncState', 'status', 'version',
-          'aiSummary', 'lastInferenceSource', 'createdAt', 'updatedAt'
+          'aiSummary', 'lastInferenceSource', 'approvedByUid', 'approvedAt',
+          'reviewNote', 'createdAt', 'updatedAt'
         ])
         && data.keys().hasOnly([
           'id', 'reference', 'orgId', 'ownerId', 'orgName', 'customerName', 'siteName',
@@ -105,7 +120,8 @@ service cloud.firestore {
           'errorCodes', 'observedSymptoms', 'measurements', 'actionsPerformed',
           'additionalNotes', 'photoCount', 'photoCaptions', 'photoStoragePaths',
           'photoDownloadUrls', 'photoSyncState', 'status', 'version',
-          'aiSummary', 'lastInferenceSource', 'createdAt', 'updatedAt'
+          'aiSummary', 'lastInferenceSource', 'approvedByUid', 'approvedAt',
+          'reviewNote', 'createdAt', 'updatedAt'
         ])
         && isValidId(data.id)
         && data.reference is string && data.reference.size() >= 3 && data.reference.size() <= 32
@@ -141,7 +157,10 @@ service cloud.firestore {
         && data.status in ['draft', 'submitted', 'under_review', 'approved']
         && data.version is int && data.version >= 1 && data.version <= 100000
         && data.aiSummary is string && data.aiSummary.size() <= 4000
-        && data.lastInferenceSource in ['NONE', 'ON_DEVICE', 'IN_CLOUD', 'FORCED_ON_DEVICE', 'FORCED_IN_CLOUD']
+        && data.lastInferenceSource in ['NONE', 'ON_DEVICE', 'IN_CLOUD', 'FORCED_ON_DEVICE', 'FORCED_IN_CLOUD', 'UNVERIFIED']
+        && data.approvedByUid is string && data.approvedByUid.size() <= 128
+        && data.approvedAt is string && data.approvedAt.size() <= 64
+        && data.reviewNote is string && data.reviewNote.size() <= 1000
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
     }
@@ -226,7 +245,7 @@ service cloud.firestore {
         && data.inspectionId is string && data.inspectionId.size() <= 64
         && data.task is string && data.task.size() >= 1 && data.task.size() <= 120
         && data.configuredMode in ['ONLY_ON_DEVICE', 'PREFER_ON_DEVICE', 'ONLY_IN_CLOUD']
-        && data.actualSource in ['ON_DEVICE', 'IN_CLOUD', 'FORCED_ON_DEVICE', 'FORCED_IN_CLOUD', 'FAILED']
+        && data.actualSource in ['ON_DEVICE', 'IN_CLOUD', 'FORCED_ON_DEVICE', 'FORCED_IN_CLOUD', 'FAILED', 'UNVERIFIED']
         && data.engine in ['FIREBASE_AI_LOGIC', 'CHROME_PROMPT_API', 'SERVER_GEMINI_API']
         && data.status in ['completed', 'failed']
         && data.durationMs is number && data.durationMs >= 0 && data.durationMs <= 600000
@@ -297,6 +316,16 @@ service cloud.firestore {
               && incoming().role == 'supervisor'
               && getAfter(/databases/$(database)/documents/organisations/$(orgId)).data.createdByUid == request.auth.uid
             )
+            // Invite / join-code workflow: verified user joins with an active invite matching the role
+            || (
+              userId == request.auth.uid
+              && 'inviteCode' in incoming()
+              && incoming().inviteCode is string
+              && isValidId(incoming().inviteCode)
+              && exists(/databases/$(database)/documents/organisations/$(orgId)/invites/$(incoming().inviteCode))
+              && get(/databases/$(database)/documents/organisations/$(orgId)/invites/$(incoming().inviteCode)).data.active == true
+              && incoming().role == get(/databases/$(database)/documents/organisations/$(orgId)/invites/$(incoming().inviteCode)).data.role
+            )
             || isOrgSupervisor(orgId)
           );
         allow update: if isOrgSupervisor(orgId)
@@ -308,6 +337,29 @@ service cloud.firestore {
           && incoming().updatedAt == request.time
           && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'role', 'updatedAt']);
         allow delete: if isOrgSupervisor(orgId) && isValidId(userId) && userId != request.auth.uid;
+      }
+
+      // Subcollection: invites (Org join-code workflow)
+      match /invites/{inviteCode} {
+        allow get: if isVerified() && isValidId(orgId) && isValidId(inviteCode);
+        allow list: if isOrgSupervisor(orgId);
+        allow create: if isOrgSupervisor(orgId)
+          && isValidId(inviteCode)
+          && isValidInvite(incoming())
+          && incoming().orgId == orgId
+          && incoming().code == inviteCode
+          && incoming().createdByUid == request.auth.uid
+          && incoming().createdAt == request.time;
+        allow update: if isOrgSupervisor(orgId)
+          && isValidId(inviteCode)
+          && isValidInvite(incoming())
+          && incoming().orgId == orgId
+          && incoming().code == inviteCode
+          && incoming().orgId == existing().orgId
+          && incoming().code == existing().code
+          && incoming().createdByUid == existing().createdByUid
+          && incoming().createdAt == existing().createdAt;
+        allow delete: if isOrgSupervisor(orgId) && isValidId(inviteCode);
       }
 
       // Subcollection: inspections
@@ -325,6 +377,8 @@ service cloud.firestore {
           && incoming().orgId == orgId
           && incoming().ownerId == request.auth.uid
           && incoming().status in ['draft', 'submitted']
+          && incoming().approvedByUid == ''
+          && incoming().approvedAt == ''
           && incoming().version == 1
           && incoming().createdAt == request.time
           && incoming().updatedAt == request.time;
@@ -335,13 +389,16 @@ service cloud.firestore {
           && incoming().orgId == existing().orgId
           && incoming().ownerId == existing().ownerId
           && incoming().createdAt == existing().createdAt
-          && incoming().version >= existing().version
+          && incoming().version == existing().version + 1
           && incoming().updatedAt == request.time
           && (
             (
               existing().ownerId == request.auth.uid
               && existing().status != 'approved'
               && incoming().status in ['draft', 'submitted']
+              && incoming().approvedByUid == existing().approvedByUid
+              && incoming().approvedAt == existing().approvedAt
+              && incoming().reviewNote == existing().reviewNote
               && incoming().diff(existing()).affectedKeys().hasOnly([
                 'customerName', 'siteName', 'siteLocation', 'inspectionDate',
                 'assignedTechnician', 'equipmentCategory', 'manufacturer', 'model',
@@ -355,7 +412,8 @@ service cloud.firestore {
             ) || (
               isOrgSupervisor(orgId)
               && existing().status != 'approved'
-              && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'version', 'updatedAt'])
+              && (incoming().status != 'approved' || (incoming().approvedByUid == request.auth.uid && incoming().approvedAt.size() > 0))
+              && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'approvedByUid', 'approvedAt', 'reviewNote', 'version', 'updatedAt'])
             )
           );
         allow delete: if isOrgMember(orgId)
@@ -392,7 +450,7 @@ service cloud.firestore {
           && incoming().ownerId == existing().ownerId
           && incoming().inspectionId == existing().inspectionId
           && incoming().createdAt == existing().createdAt
-          && incoming().version >= existing().version
+          && incoming().version == existing().version + 1
           && incoming().updatedAt == request.time
           && (
             (
@@ -409,6 +467,7 @@ service cloud.firestore {
             ) || (
               isOrgSupervisor(orgId)
               && existing().status != 'Closed'
+              && (incoming().status != 'Closed' || (incoming().reviewedBy.size() > 0 && incoming().supervisorNote.size() > 0))
               && incoming().diff(existing()).affectedKeys().hasOnly([
                 'status', 'priority', 'supervisorNote', 'reviewedBy',
                 'version', 'updatedAt'
@@ -441,7 +500,7 @@ service cloud.firestore {
           && incoming().orgId == existing().orgId
           && incoming().ownerId == existing().ownerId
           && incoming().createdAt == existing().createdAt
-          && incoming().version >= existing().version
+          && incoming().version == existing().version + 1
           && incoming().updatedAt == request.time
           && (existing().ownerId == request.auth.uid || isOrgSupervisor(orgId))
           && incoming().diff(existing()).affectedKeys().hasOnly([

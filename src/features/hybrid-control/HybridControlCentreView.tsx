@@ -251,14 +251,22 @@ export function HybridControlCentreView() {
               <dd className="text-right max-w-xs">
                 <span
                   className={`font-mono text-xs font-semibold ${
-                    readiness.appCheckStatus === 'active'
+                    readiness.appCheckStatus === 'active' && readiness.appCheckEnforced
                       ? 'text-emerald-700'
-                      : readiness.appCheckStatus === 'debug'
+                      : readiness.appCheckStatus === 'active' || readiness.appCheckStatus === 'debug'
                         ? 'text-blue-700'
                         : 'text-amber-700'
                   }`}
                 >
-                  {readiness.appCheckStatus}
+                  {readiness.appCheckStatus === 'active'
+                    ? readiness.appCheckEnforced
+                      ? 'Active · Server-Enforced'
+                      : 'Client Active (Server Not Enforced)'
+                    : readiness.appCheckStatus === 'debug'
+                      ? readiness.appCheckEnforced
+                        ? 'Debug · Server-Enforced'
+                        : 'Debug Only (Server Not Enforced)'
+                      : readiness.appCheckStatus}
                 </span>
                 <p className="text-[11px] text-slate-500 mt-0.5">{readiness.appCheckDetail}</p>
               </dd>

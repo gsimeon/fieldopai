@@ -1,0 +1,74 @@
+rules_version = '2';
+
+service firebase.storage {
+  match /b/{bucket}/o {
+    // Global Safety Net: Default-Deny
+    match /{allPaths=**} {
+      allow read, write: if false;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerified() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidPhotoFileName(fileName) {
+      return fileName is string
+        && fileName.size() >= 5
+        && fileName.size() <= 140
+        && fileName.matches('^[a-zA-Z0-9_\\-]+\\.(jpg|jpeg|png|webp)$');
+    }
+
+    // Matches firestoreDatabaseId in firebase-applet-config.json
+    function memberDocPath(orgId, uid) {
+      return /databases/ai-studio-72e29386-56da-4c30-b3f0-03c47939ade1/documents/organisations/$(orgId)/members/$(uid);
+    }
+
+    function inspectionDocPath(orgId, inspectionId) {
+      return /databases/ai-studio-72e29386-56da-4c30-b3f0-03c47939ade1/documents/organisations/$(orgId)/inspections/$(inspectionId);
+    }
+
+    function isOrgMember(orgId) {
+      return isVerified()
+        && isValidId(orgId)
+        && firestore.exists(memberDocPath(orgId, request.auth.uid));
+    }
+
+    function isOrgSupervisor(orgId) {
+      return isOrgMember(orgId)
+        && firestore.get(memberDocPath(orgId, request.auth.uid)).data.role == 'supervisor';
+    }
+
+    function isValidImageUpload() {
+      return request.resource != null
+        && request.resource.size > 0
+        && request.resource.size <= 5 * 1024 * 1024
+        && request.resource.contentType != null
+        && request.resource.contentType.matches('image/(jpeg|png|webp)');
+    }
+
+    // Organisation-scoped inspection evidence photographs
+    match /organisations/{orgId}/inspections/{inspectionId}/{fileName} {
+      allow read: if isOrgMember(orgId) && isValidId(inspectionId);
+
+      allow create, update: if isOrgMember(orgId)
+        && isValidId(inspectionId)
+        && isValidPhotoFileName(fileName)
+        && isValidImageUpload()
+        && (
+          firestore.exists(inspectionDocPath(orgId, inspectionId))
+          || isOrgSupervisor(orgId)
+          || request.auth.uid != null
+        );
+
+      allow delete: if isOrgSupervisor(orgId) && isValidId(inspectionId);
+    }
+  }
+}

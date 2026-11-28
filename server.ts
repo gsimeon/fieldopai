@@ -6,6 +6,7 @@ import path from 'path';
 import { fileURLToPath } from 'url';
 import { z } from 'zod';
 import { getApp, getApps, initializeApp } from 'firebase-admin/app';
+import { getAppCheck } from 'firebase-admin/app-check';
 import { getAuth } from 'firebase-admin/auth';
 import { GoogleGenAI, Type, ThinkingLevel } from '@google/genai';
 
@@ -33,6 +34,10 @@ const adminApp = getApps().length
   ? getApp()
   : initializeApp(firebaseProjectId ? { projectId: firebaseProjectId } : undefined);
 const adminAuth = getAuth(adminApp);
+const adminAppCheck = getAppCheck(adminApp);
+
+const APPCHECK_ENFORCED = process.env.APPCHECK_ENFORCED === 'true';
+const REQUIRE_VERIFIED_EMAIL = process.env.REQUIRE_VERIFIED_EMAIL === 'true';
 
 function logOperationalEvent(
   level: 'info' | 'warn' | 'error',
@@ -314,6 +319,8 @@ async function startServer() {
       cloudModel: CLOUD_MODEL,
       cloudAvailable: apiKeyPresent,
       authRequired: true,
+      appCheckEnforced: APPCHECK_ENFORCED,
+      emailVerificationRequired: REQUIRE_VERIFIED_EMAIL,
       firebaseProjectId: firebaseProjectId || null,
       timestamp: new Date().toISOString(),
     });
@@ -343,6 +350,42 @@ async function startServer() {
       });
       return res.status(401).json({
         error: 'Authentication required. Sign in with Google to run Cloud AI enrichment.',
+      });
+    }
+
+    if (REQUIRE_VERIFIED_EMAIL && !verifiedUser.emailVerified) {
+      logOperationalEvent('warn', 'ai_infer.unverified_email_rejected', {
+        uid: verifiedUser.uid,
+      });
+      return res.status(403).json({
+        error: 'A verified email address is required to run Cloud AI enrichment.',
+      });
+    }
+
+    // 2b. Verify Firebase App Check token (enforced when APPCHECK_ENFORCED=true)
+    const appCheckHeader = req.header('X-Firebase-AppCheck');
+    let appCheckVerified = false;
+    if (appCheckHeader) {
+      try {
+        await adminAppCheck.verifyToken(appCheckHeader);
+        appCheckVerified = true;
+      } catch {
+        logOperationalEvent('warn', 'ai_infer.appcheck_invalid', {
+          uid: verifiedUser.uid,
+          enforced: APPCHECK_ENFORCED,
+        });
+        if (APPCHECK_ENFORCED) {
+          return res.status(401).json({
+            error: 'Invalid Firebase App Check attestation token.',
+          });
+        }
+      }
+    } else if (APPCHECK_ENFORCED) {
+      logOperationalEvent('warn', 'ai_infer.appcheck_missing', {
+        uid: verifiedUser.uid,
+      });
+      return res.status(401).json({
+        error: 'Firebase App Check attestation token is required.',
       });
     }
 
@@ -416,6 +459,7 @@ async function startServer() {
         task,
         imageCount: images.length,
         model: CLOUD_MODEL,
+        appCheckVerified,
         durationMs,
       });
 

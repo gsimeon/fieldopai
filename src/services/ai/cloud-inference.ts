@@ -5,6 +5,7 @@ import { validateAndNormalizeAIOutput } from './ai-schemas';
 export interface CloudHealthStatus {
   cloudAvailable: boolean;
   cloudModel: string;
+  appCheckEnforced: boolean;
   detail: string;
 }
 
@@ -15,13 +16,19 @@ export async function checkCloudAIHealth(): Promise<CloudHealthStatus> {
       return {
         cloudAvailable: false,
         cloudModel: 'gemini-4-hydrogen',
+        appCheckEnforced: false,
         detail: `Cloud AI backend responded with HTTP ${res.status}.`,
       };
     }
-    const data = (await res.json()) as { cloudAvailable?: boolean; cloudModel?: string };
+    const data = (await res.json()) as {
+      cloudAvailable?: boolean;
+      cloudModel?: string;
+      appCheckEnforced?: boolean;
+    };
     return {
       cloudAvailable: Boolean(data.cloudAvailable),
       cloudModel: data.cloudModel || 'gemini-4-hydrogen',
+      appCheckEnforced: Boolean(data.appCheckEnforced),
       detail: data.cloudAvailable
         ? `Authenticated server Gemini (${data.cloudModel || 'gemini-4-hydrogen'}) ready as fallback.`
         : 'Server reachable, but GEMINI_API_KEY is not configured in Settings > Secrets.',
@@ -30,6 +37,7 @@ export async function checkCloudAIHealth(): Promise<CloudHealthStatus> {
     return {
       cloudAvailable: false,
       cloudModel: 'gemini-4-hydrogen',
+      appCheckEnforced: false,
       detail:
         err instanceof Error
           ? `Cloud AI unreachable: ${err.message}`

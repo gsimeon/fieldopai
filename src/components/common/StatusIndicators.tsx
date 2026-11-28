@@ -51,6 +51,7 @@ export function SyncStateLabel({
       Icon: HardDrive,
     },
     sync_failed: { label: 'Synchronisation failed', color: 'text-red-700', Icon: AlertCircle },
+    conflict: { label: 'Sync conflict (review required)', color: 'text-red-700', Icon: AlertCircle },
     local_only: { label: 'Saved on this device', color: 'text-slate-700', Icon: CloudOff },
   };
   const { label, color, Icon } = config[state];
@@ -114,6 +115,14 @@ export function InferenceSourceLabel({ source }: { source: VerifiedInferenceSour
       <span className="inline-flex items-center gap-1.5 text-xs font-mono font-medium text-[#2563EB] whitespace-nowrap">
         <Cloud className="w-3.5 h-3.5 shrink-0" />
         {source === 'FORCED_IN_CLOUD' ? 'CLOUD (STRICT)' : 'CLOUD'}
+      </span>
+    );
+  }
+  if (source === 'UNVERIFIED') {
+    return (
+      <span className="inline-flex items-center gap-1.5 text-xs font-mono font-medium text-amber-700 whitespace-nowrap">
+        <AlertCircle className="w-3.5 h-3.5 shrink-0" />
+        UNVERIFIED SOURCE
       </span>
     );
   }

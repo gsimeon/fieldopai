@@ -211,7 +211,16 @@ export function InspectionDetailView({
       notify('warning', 'Only a supervisor can approve an inspection.');
       return;
     }
-    await updateInspection({ ...inspection, status: newStatus });
+    await updateInspection({
+      ...inspection,
+      status: newStatus,
+      ...(newStatus === 'approved'
+        ? {
+            approvedByUid: user.uid,
+            approvedAt: new Date().toISOString(),
+          }
+        : {}),
+    });
     notify('success', `Inspection ${inspection.reference} status updated to ${newStatus.replace('_', ' ')}.`);
   };
 

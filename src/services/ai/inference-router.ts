@@ -80,6 +80,7 @@ function buildOutcome(params: {
   taskLabel: string;
   mode: ConfiguredInferenceMode;
   actualSource: Exclude<VerifiedInferenceSource, 'NONE' | 'FAILED'>;
+  rawSdkSource?: string;
   engine: InferenceEngine;
   modelLabel: string;
   durationMs: number;
@@ -98,6 +99,7 @@ function buildOutcome(params: {
     taskLabel: params.taskLabel,
     configuredMode: params.mode,
     actualSource: params.actualSource,
+    rawSdkSource: params.rawSdkSource,
     engine: params.engine,
     modelLabel: params.modelLabel,
     durationMs: params.durationMs,
@@ -127,6 +129,7 @@ function buildOutcome(params: {
     taskLabel: params.taskLabel,
     configuredMode: params.mode,
     actualSource: params.actualSource,
+    rawSdkSource: params.rawSdkSource,
     engine: params.engine,
     modelLabel: params.modelLabel,
     status: 'completed',
@@ -171,6 +174,10 @@ export async function executeHybridInference(
   try {
     // PATH 1: STRICT ON-DEVICE (Never falls back to cloud under any circumstance)
     if (mode === 'ONLY_ON_DEVICE') {
+      const photoOmittedNote =
+        photos.length > 0
+          ? 'Attached inspection photographs were not analysed by on-device text inference; run Cloud AI when online for visual analysis.'
+          : undefined;
       try {
         const fbRes = await deps.runFirebaseAI('ONLY_ON_DEVICE', task, inspectionContext, []);
         return buildOutcome({
@@ -179,7 +186,8 @@ export async function executeHybridInference(
           task,
           taskLabel,
           mode,
-          actualSource: 'FORCED_ON_DEVICE',
+          actualSource: fbRes.actualSource,
+          rawSdkSource: fbRes.sdkInferenceSource ?? 'undefined',
           engine: 'FIREBASE_AI_LOGIC',
           modelLabel: fbRes.modelLabel,
           durationMs: fbRes.durationMs,
@@ -189,6 +197,10 @@ export async function executeHybridInference(
           accountScope,
           inspectionId,
           inspectionReference,
+          fallbackNotice:
+            fbRes.actualSource === 'UNVERIFIED'
+              ? 'Firebase AI Logic completed, but the SDK did not report a verified execution source (recorded as UNVERIFIED).'
+              : photoOmittedNote,
         });
       } catch (fbLocalErr) {
         // Attempt direct Chrome Prompt API if Firebase AI adapter failed while local model is ready
@@ -211,8 +223,12 @@ export async function executeHybridInference(
             accountScope,
             inspectionId,
             inspectionReference,
-            fallbackNotice:
+            fallbackNotice: [
               'Executed strictly on-device via Chrome Prompt API after Firebase AI Logic local adapter error.',
+              photoOmittedNote,
+            ]
+              .filter(Boolean)
+              .join(' '),
           });
         }
         throw new Error(
@@ -238,7 +254,8 @@ export async function executeHybridInference(
           task,
           taskLabel,
           mode,
-          actualSource: 'FORCED_IN_CLOUD',
+          actualSource: fbRes.actualSource,
+          rawSdkSource: fbRes.sdkInferenceSource ?? 'undefined',
           engine: 'FIREBASE_AI_LOGIC',
           modelLabel: fbRes.modelLabel,
           durationMs: fbRes.durationMs,
@@ -248,6 +265,10 @@ export async function executeHybridInference(
           accountScope,
           inspectionId,
           inspectionReference,
+          fallbackNotice:
+            fbRes.actualSource === 'UNVERIFIED'
+              ? 'Firebase AI Logic completed, but the SDK did not report a verified execution source (recorded as UNVERIFIED).'
+              : undefined,
         });
       } catch (fbCloudErr) {
         const cloudRes = await deps.runServerCloud(task, inspectionContext, photos);
@@ -338,6 +359,7 @@ export async function executeHybridInference(
         taskLabel,
         mode,
         actualSource: fbHybrid.actualSource,
+        rawSdkSource: fbHybrid.sdkInferenceSource ?? 'undefined',
         engine: 'FIREBASE_AI_LOGIC',
         modelLabel: fbHybrid.modelLabel,
         durationMs: fbHybrid.durationMs,
@@ -350,7 +372,9 @@ export async function executeHybridInference(
         fallbackNotice:
           fbHybrid.actualSource === 'IN_CLOUD'
             ? 'Firebase AI Logic hybrid router selected cloud execution because the on-device model was unavailable (recorded as IN_CLOUD).'
-            : undefined,
+            : fbHybrid.actualSource === 'UNVERIFIED'
+              ? 'Firebase AI Logic completed, but the SDK did not report a verified execution source (recorded as UNVERIFIED).'
+              : undefined,
       });
     } catch (fbHybridErr) {
       // If Firebase AI Logic cloud backend isn't enabled yet in Firebase Console, fall back transparently to authenticated server Gemini API
@@ -374,6 +398,8 @@ export async function executeHybridInference(
             accountScope,
             inspectionId,
             inspectionReference,
+            fallbackNotice:
+              'Executed on-device via Chrome Prompt API after Firebase AI Logic hybrid adapter error (not Firebase AI Logic).',
           });
         } catch {
           // Proceed to authenticated server cloud fallback below

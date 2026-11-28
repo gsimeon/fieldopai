@@ -49,7 +49,9 @@ import {
 } from '../services/ai/inference-router';
 import {
   buildDeterministicOrgId,
+  createOrganisationInvite,
   ensureUserProfileAndOrgInFirestore,
+  joinOrganisationWithInvite,
   processOfflineSyncQueue,
   pullRemoteRecordsForOrganisation,
   queueEntityForSync,
@@ -85,6 +87,8 @@ interface FieldOpsContextValue {
   signIn: () => Promise<void>;
   signOut: () => Promise<void>;
   updateOrganisationSettings: (orgName: string, localDemoRole?: UserRole) => Promise<void>;
+  generateOrgInvite: (role?: UserRole) => Promise<{ inviteCode: string; joinToken: string }>;
+  joinOrgWithToken: (joinToken: string) => Promise<void>;
   createInspection: (
     data: Omit<
       InspectionRecord,
@@ -196,6 +200,7 @@ export function FieldOpsProvider({ children }: { children: React.ReactNode }) {
     firebaseAiLogicDetail: initialAiLogic.detail,
     appCheckStatus: initialAppCheck.status,
     appCheckDetail: initialAppCheck.detail,
+    appCheckEnforced: false,
     storageBucket: FIREBASE_STORAGE_BUCKET,
     localAvailability: 'checking',
     localDownloadProgress: null,
@@ -264,6 +269,7 @@ export function FieldOpsProvider({ children }: { children: React.ReactNode }) {
         : Promise.resolve({
             cloudAvailable: false,
             cloudModel: 'gemini-4-hydrogen',
+            appCheckEnforced: false,
             detail: 'Cloud AI offline — device is disconnected or in Offline Mode.',
           }),
       isNowOnline ? testFirestoreConnection() : Promise.resolve(false),
@@ -278,6 +284,7 @@ export function FieldOpsProvider({ children }: { children: React.ReactNode }) {
       firebaseAiLogicDetail: aiLogic.detail,
       appCheckStatus: appCheckDiag.status,
       appCheckDetail: appCheckDiag.detail,
+      appCheckEnforced: cloudHealth.appCheckEnforced,
       storageBucket: FIREBASE_STORAGE_BUCKET,
       localAvailability: localProbe.availability,
       localDetail: localProbe.detail,
@@ -779,6 +786,32 @@ export function FieldOpsProvider({ children }: { children: React.ReactNode }) {
     [accountScope, effectiveOnline, reloadLocalStores, user.isAuthenticated, user.orgId, user.orgName, user.uid]
   );
 
+  const generateOrgInvite = useCallback(
+    async (role: UserRole = 'technician') => {
+      if (!user.isAuthenticated) {
+        throw new Error('Sign in with Google to generate an organisation invite.');
+      }
+      return createOrganisationInvite(user.orgId, user.orgName, role);
+    },
+    [user.isAuthenticated, user.orgId, user.orgName]
+  );
+
+  const joinOrgWithToken = useCallback(
+    async (joinToken: string) => {
+      const joined = await joinOrganisationWithInvite(joinToken);
+      setUser((prev) => ({
+        ...prev,
+        orgId: joined.orgId,
+        orgName: joined.orgName,
+        role: joined.role,
+      }));
+      await pullRemoteRecordsForOrganisation(joined.orgId, joined.role);
+      await reloadLocalStores();
+      notify('success', `Joined organisation "${joined.orgName}" as ${joined.role}.`);
+    },
+    [notify, reloadLocalStores]
+  );
+
   return (
     <FieldOpsContext.Provider
       value={{
@@ -803,6 +836,8 @@ export function FieldOpsProvider({ children }: { children: React.ReactNode }) {
         signIn,
         signOut,
         updateOrganisationSettings,
+        generateOrgInvite,
+        joinOrgWithToken,
         createInspection,
         updateInspection,
         runInspectionAI,

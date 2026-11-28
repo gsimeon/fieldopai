@@ -4,6 +4,7 @@ import {
   getDoc,
   getDocs,
   query,
+  runTransaction,
   serverTimestamp,
   setDoc,
   where,
@@ -26,10 +27,29 @@ import type {
 export interface SyncRunSummary {
   syncedCount: number;
   failedCount: number;
+  conflictCount: number;
   photosUploaded: number;
   photosFailed: number;
   skippedReason?: string;
   lastSyncedAt?: string;
+}
+
+export class SyncConflictError extends Error {
+  readonly entityType: string;
+  readonly entityId: string;
+  readonly localVersion: number;
+  readonly remoteVersion: number;
+
+  constructor(entityType: string, entityId: string, localVersion: number, remoteVersion: number) {
+    super(
+      `Sync conflict on ${entityType} ${entityId}: remote version (${remoteVersion}) is newer than local version (${localVersion}).`
+    );
+    this.name = 'SyncConflictError';
+    this.entityType = entityType;
+    this.entityId = entityId;
+    this.localVersion = localVersion;
+    this.remoteVersion = remoteVersion;
+  }
 }
 
 export function buildDeterministicOrgId(uid: string): string {
@@ -170,7 +190,6 @@ async function syncInspectionToFirestore(
   const photoSyncState = photoUploadOutcome.photoSyncState;
 
   const docRef = doc(db, 'organisations', orgId, 'inspections', record.id);
-  const existingSnap = await getDoc(docRef);
 
   const photoCaptions = updatedPhotos
     .slice(0, 20)
@@ -184,68 +203,112 @@ async function syncInspectionToFirestore(
     .map((p) => p.downloadUrl || '')
     .filter((s) => s.length > 0);
 
-  const existingVersion = existingSnap.exists() ? Number(existingSnap.data().version || 1) : 0;
-  const nextVersion = Math.max(record.version || 1, existingVersion + (existingSnap.exists() ? 1 : 0), 1);
+  const txResult = await runTransaction(db, async (tx) => {
+    const existingSnap = await tx.get(docRef);
+    const localVersion = Math.max(record.version || 1, 1);
 
-  const basePayload = {
-    id: record.id,
-    reference: clampString(record.reference, 32) || 'INS-000',
-    orgId,
-    ownerId: uid,
-    orgName: clampString(record.orgName || 'Helios Grid Services Nigeria', 120),
-    customerName: clampString(record.customerName || 'Unknown Customer', 120),
-    siteName: clampString(record.siteName || 'Unnamed Site', 120),
-    siteLocation: clampString(record.siteLocation, 200),
-    inspectionDate: clampString(record.inspectionDate, 32),
-    assignedTechnician: clampString(record.assignedTechnician, 120),
-    equipmentCategory: record.equipmentCategory,
-    manufacturer: clampString(record.manufacturer, 100),
-    model: clampString(record.model, 100),
-    serialNumber: clampString(record.serialNumber, 100),
-    installationDate: clampString(record.installationDate, 32),
-    problemDescription: clampString(record.problemDescription || 'No description provided', 2000),
-    dateFirstObserved: clampString(record.dateFirstObserved, 32),
-    operatingConditions: clampString(record.operatingConditions, 500),
-    errorCodes: clampString(record.errorCodes, 200),
-    observedSymptoms: clampString(record.observedSymptoms, 2000),
-    measurements: clampString(record.measurements, 1000),
-    actionsPerformed: clampString(record.actionsPerformed, 2000),
-    additionalNotes: clampString(record.additionalNotes, 2000),
-    photoCount: Math.min(20, updatedPhotos.length),
-    photoCaptions,
-    photoStoragePaths,
-    photoDownloadUrls,
-    photoSyncState,
-    status: existingSnap.exists() ? record.status : record.status === 'draft' ? 'draft' : 'submitted',
-    version: existingSnap.exists() ? nextVersion : 1,
-    aiSummary: clampString(record.aiSummary, 4000),
-    lastInferenceSource: record.lastInferenceSource,
-    updatedAt: serverTimestamp(),
-  };
+    if (existingSnap.exists()) {
+      const existingData = existingSnap.data();
+      const remoteVersion = Number(existingData.version || 1);
+      if (remoteVersion > localVersion) {
+        throw new SyncConflictError('inspection', record.id, localVersion, remoteVersion);
+      }
+      const nextVersion = remoteVersion + 1;
+      tx.set(docRef, {
+        id: record.id,
+        reference: clampString(record.reference, 32) || 'INS-000',
+        orgId: existingData.orgId || orgId,
+        ownerId: existingData.ownerId || uid,
+        orgName: clampString(record.orgName || 'Helios Grid Services Nigeria', 120),
+        customerName: clampString(record.customerName || 'Unknown Customer', 120),
+        siteName: clampString(record.siteName || 'Unnamed Site', 120),
+        siteLocation: clampString(record.siteLocation, 200),
+        inspectionDate: clampString(record.inspectionDate, 32),
+        assignedTechnician: clampString(record.assignedTechnician, 120),
+        equipmentCategory: record.equipmentCategory,
+        manufacturer: clampString(record.manufacturer, 100),
+        model: clampString(record.model, 100),
+        serialNumber: clampString(record.serialNumber, 100),
+        installationDate: clampString(record.installationDate, 32),
+        problemDescription: clampString(record.problemDescription || 'No description provided', 2000),
+        dateFirstObserved: clampString(record.dateFirstObserved, 32),
+        operatingConditions: clampString(record.operatingConditions, 500),
+        errorCodes: clampString(record.errorCodes, 200),
+        observedSymptoms: clampString(record.observedSymptoms, 2000),
+        measurements: clampString(record.measurements, 1000),
+        actionsPerformed: clampString(record.actionsPerformed, 2000),
+        additionalNotes: clampString(record.additionalNotes, 2000),
+        photoCount: Math.min(20, updatedPhotos.length),
+        photoCaptions,
+        photoStoragePaths,
+        photoDownloadUrls,
+        photoSyncState,
+        status: record.status,
+        approvedByUid: clampString(record.approvedByUid || existingData.approvedByUid || '', 128),
+        approvedAt: clampString(record.approvedAt || existingData.approvedAt || '', 64),
+        reviewNote: clampString(record.reviewNote || existingData.reviewNote || '', 1000),
+        version: nextVersion,
+        aiSummary: clampString(record.aiSummary, 4000),
+        lastInferenceSource: record.lastInferenceSource,
+        createdAt: existingData.createdAt,
+        updatedAt: serverTimestamp(),
+      });
+      return {
+        ownerId: String(existingData.ownerId || uid),
+        version: nextVersion,
+      };
+    }
 
-  if (existingSnap.exists()) {
-    const existingData = existingSnap.data();
-    await setDoc(docRef, {
-      ...basePayload,
-      ownerId: existingData.ownerId || uid,
-      orgId: existingData.orgId || orgId,
-      createdAt: existingData.createdAt,
-    });
-  } else {
-    await setDoc(docRef, {
-      ...basePayload,
+    tx.set(docRef, {
+      id: record.id,
+      reference: clampString(record.reference, 32) || 'INS-000',
+      orgId,
+      ownerId: uid,
+      orgName: clampString(record.orgName || 'Helios Grid Services Nigeria', 120),
+      customerName: clampString(record.customerName || 'Unknown Customer', 120),
+      siteName: clampString(record.siteName || 'Unnamed Site', 120),
+      siteLocation: clampString(record.siteLocation, 200),
+      inspectionDate: clampString(record.inspectionDate, 32),
+      assignedTechnician: clampString(record.assignedTechnician, 120),
+      equipmentCategory: record.equipmentCategory,
+      manufacturer: clampString(record.manufacturer, 100),
+      model: clampString(record.model, 100),
+      serialNumber: clampString(record.serialNumber, 100),
+      installationDate: clampString(record.installationDate, 32),
+      problemDescription: clampString(record.problemDescription || 'No description provided', 2000),
+      dateFirstObserved: clampString(record.dateFirstObserved, 32),
+      operatingConditions: clampString(record.operatingConditions, 500),
+      errorCodes: clampString(record.errorCodes, 200),
+      observedSymptoms: clampString(record.observedSymptoms, 2000),
+      measurements: clampString(record.measurements, 1000),
+      actionsPerformed: clampString(record.actionsPerformed, 2000),
+      additionalNotes: clampString(record.additionalNotes, 2000),
+      photoCount: Math.min(20, updatedPhotos.length),
+      photoCaptions,
+      photoStoragePaths,
+      photoDownloadUrls,
+      photoSyncState,
+      status: record.status === 'draft' ? 'draft' : 'submitted',
+      approvedByUid: '',
+      approvedAt: '',
+      reviewNote: '',
+      version: 1,
+      aiSummary: clampString(record.aiSummary, 4000),
+      lastInferenceSource: record.lastInferenceSource,
       createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
     });
-  }
+    return { ownerId: uid, version: 1 };
+  });
 
   return {
     updatedRecord: {
       ...record,
       orgId,
-      ownerId: existingSnap.exists() ? String(existingSnap.data().ownerId || uid) : uid,
+      ownerId: txResult.ownerId,
       photos: updatedPhotos,
       photoSyncState,
-      version: basePayload.version,
+      version: txResult.version,
       syncState: 'synced',
       syncError: undefined,
     },
@@ -260,51 +323,71 @@ async function syncWorkOrderToFirestore(
   orgId: string
 ): Promise<WorkOrderRecord> {
   const docRef = doc(db, 'organisations', orgId, 'workOrders', record.id);
-  const existingSnap = await getDoc(docRef);
-  const existingVersion = existingSnap.exists() ? Number(existingSnap.data().version || 1) : 0;
-  const nextVersion = Math.max(record.version || 1, existingVersion + (existingSnap.exists() ? 1 : 0), 1);
+  const txResult = await runTransaction(db, async (tx) => {
+    const existingSnap = await tx.get(docRef);
+    const localVersion = Math.max(record.version || 1, 1);
 
-  const basePayload = {
-    id: record.id,
-    reference: clampString(record.reference, 32) || 'WO-000',
-    inspectionId: record.inspectionId || 'standalone',
-    orgId,
-    ownerId: uid,
-    orgName: clampString(record.orgName || 'Helios Grid Services Nigeria', 120),
-    equipmentSummary: clampString(record.equipmentSummary || 'Solar Equipment', 200),
-    reportedFault: clampString(record.reportedFault || 'Reported field fault', 1000),
-    assignedTechnician: clampString(record.assignedTechnician, 120),
-    priority: record.priority,
-    status: existingSnap.exists() ? record.status : record.status === 'Draft' ? 'Draft' : 'Submitted',
-    recommendedSteps: clampString(record.recommendedSteps, 3000),
-    requiredParts: clampString(record.requiredParts, 1000),
-    supervisorNote: existingSnap.exists() ? clampString(record.supervisorNote, 1000) : '',
-    reviewedBy: existingSnap.exists() ? clampString(record.reviewedBy, 120) : '',
-    version: existingSnap.exists() ? nextVersion : 1,
-    updatedAt: serverTimestamp(),
-  };
+    if (existingSnap.exists()) {
+      const existingData = existingSnap.data();
+      const remoteVersion = Number(existingData.version || 1);
+      if (remoteVersion > localVersion) {
+        throw new SyncConflictError('work_order', record.id, localVersion, remoteVersion);
+      }
+      const nextVersion = remoteVersion + 1;
+      tx.set(docRef, {
+        id: record.id,
+        reference: clampString(record.reference, 32) || 'WO-000',
+        inspectionId: existingData.inspectionId || record.inspectionId || 'standalone',
+        orgId: existingData.orgId || orgId,
+        ownerId: existingData.ownerId || uid,
+        orgName: clampString(record.orgName || 'Helios Grid Services Nigeria', 120),
+        equipmentSummary: clampString(record.equipmentSummary || 'Solar Equipment', 200),
+        reportedFault: clampString(record.reportedFault || 'Reported field fault', 1000),
+        assignedTechnician: clampString(record.assignedTechnician, 120),
+        priority: record.priority,
+        status: record.status,
+        recommendedSteps: clampString(record.recommendedSteps, 3000),
+        requiredParts: clampString(record.requiredParts, 1000),
+        supervisorNote: clampString(record.supervisorNote, 1000),
+        reviewedBy: clampString(record.reviewedBy, 120),
+        version: nextVersion,
+        createdAt: existingData.createdAt,
+        updatedAt: serverTimestamp(),
+      });
+      return {
+        ownerId: String(existingData.ownerId || uid),
+        version: nextVersion,
+      };
+    }
 
-  if (existingSnap.exists()) {
-    const existingData = existingSnap.data();
-    await setDoc(docRef, {
-      ...basePayload,
-      ownerId: existingData.ownerId || uid,
-      orgId: existingData.orgId || orgId,
-      inspectionId: existingData.inspectionId || record.inspectionId,
-      createdAt: existingData.createdAt,
-    });
-  } else {
-    await setDoc(docRef, {
-      ...basePayload,
+    tx.set(docRef, {
+      id: record.id,
+      reference: clampString(record.reference, 32) || 'WO-000',
+      inspectionId: record.inspectionId || 'standalone',
+      orgId,
+      ownerId: uid,
+      orgName: clampString(record.orgName || 'Helios Grid Services Nigeria', 120),
+      equipmentSummary: clampString(record.equipmentSummary || 'Solar Equipment', 200),
+      reportedFault: clampString(record.reportedFault || 'Reported field fault', 1000),
+      assignedTechnician: clampString(record.assignedTechnician, 120),
+      priority: record.priority,
+      status: record.status === 'Draft' ? 'Draft' : 'Submitted',
+      recommendedSteps: clampString(record.recommendedSteps, 3000),
+      requiredParts: clampString(record.requiredParts, 1000),
+      supervisorNote: '',
+      reviewedBy: '',
+      version: 1,
       createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
     });
-  }
+    return { ownerId: uid, version: 1 };
+  });
 
   return {
     ...record,
     orgId,
-    ownerId: existingSnap.exists() ? String(existingSnap.data().ownerId || uid) : uid,
-    version: basePayload.version,
+    ownerId: txResult.ownerId,
+    version: txResult.version,
     syncState: 'synced',
     syncError: undefined,
   };
@@ -316,48 +399,67 @@ async function syncEquipmentToFirestore(
   orgId: string
 ): Promise<EquipmentRecord> {
   const docRef = doc(db, 'organisations', orgId, 'equipment', record.id);
-  const existingSnap = await getDoc(docRef);
-  const existingVersion = existingSnap.exists() ? Number(existingSnap.data().version || 1) : 0;
-  const nextVersion = Math.max(record.version || 1, existingVersion + (existingSnap.exists() ? 1 : 0), 1);
+  const txResult = await runTransaction(db, async (tx) => {
+    const existingSnap = await tx.get(docRef);
+    const localVersion = Math.max(record.version || 1, 1);
 
-  const basePayload = {
-    id: record.id,
-    orgId,
-    ownerId: uid,
-    orgName: clampString(record.orgName || 'Helios Grid Services Nigeria', 120),
-    category: record.category,
-    manufacturer: clampString(record.manufacturer, 100),
-    model: clampString(record.model, 100),
-    serialNumber: clampString(record.serialNumber, 100),
-    siteName: clampString(record.siteName, 120),
-    siteLocation: clampString(record.siteLocation, 200),
-    customerName: clampString(record.customerName, 120),
-    installationDate: clampString(record.installationDate, 32),
-    status: record.status,
-    version: existingSnap.exists() ? nextVersion : 1,
-    updatedAt: serverTimestamp(),
-  };
+    if (existingSnap.exists()) {
+      const existingData = existingSnap.data();
+      const remoteVersion = Number(existingData.version || 1);
+      if (remoteVersion > localVersion) {
+        throw new SyncConflictError('equipment', record.id, localVersion, remoteVersion);
+      }
+      const nextVersion = remoteVersion + 1;
+      tx.set(docRef, {
+        id: record.id,
+        orgId: existingData.orgId || orgId,
+        ownerId: existingData.ownerId || uid,
+        orgName: clampString(record.orgName || 'Helios Grid Services Nigeria', 120),
+        category: record.category,
+        manufacturer: clampString(record.manufacturer, 100),
+        model: clampString(record.model, 100),
+        serialNumber: clampString(record.serialNumber, 100),
+        siteName: clampString(record.siteName, 120),
+        siteLocation: clampString(record.siteLocation, 200),
+        customerName: clampString(record.customerName, 120),
+        installationDate: clampString(record.installationDate, 32),
+        status: record.status,
+        version: nextVersion,
+        createdAt: existingData.createdAt,
+        updatedAt: serverTimestamp(),
+      });
+      return {
+        ownerId: String(existingData.ownerId || uid),
+        version: nextVersion,
+      };
+    }
 
-  if (existingSnap.exists()) {
-    const existingData = existingSnap.data();
-    await setDoc(docRef, {
-      ...basePayload,
-      ownerId: existingData.ownerId || uid,
-      orgId: existingData.orgId || orgId,
-      createdAt: existingData.createdAt,
-    });
-  } else {
-    await setDoc(docRef, {
-      ...basePayload,
+    tx.set(docRef, {
+      id: record.id,
+      orgId,
+      ownerId: uid,
+      orgName: clampString(record.orgName || 'Helios Grid Services Nigeria', 120),
+      category: record.category,
+      manufacturer: clampString(record.manufacturer, 100),
+      model: clampString(record.model, 100),
+      serialNumber: clampString(record.serialNumber, 100),
+      siteName: clampString(record.siteName, 120),
+      siteLocation: clampString(record.siteLocation, 200),
+      customerName: clampString(record.customerName, 120),
+      installationDate: clampString(record.installationDate, 32),
+      status: record.status,
+      version: 1,
       createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
     });
-  }
+    return { ownerId: uid, version: 1 };
+  });
 
   return {
     ...record,
     orgId,
-    ownerId: existingSnap.exists() ? String(existingSnap.data().ownerId || uid) : uid,
-    version: basePayload.version,
+    ownerId: txResult.ownerId,
+    version: txResult.version,
     syncState: 'synced',
   };
 }
@@ -395,6 +497,7 @@ export async function processOfflineSyncQueue(
     return {
       syncedCount: 0,
       failedCount: 0,
+      conflictCount: 0,
       photosUploaded: 0,
       photosFailed: 0,
       skippedReason: 'Device is offline. Local records remain preserved in IndexedDB.',
@@ -406,6 +509,7 @@ export async function processOfflineSyncQueue(
     return {
       syncedCount: 0,
       failedCount: 0,
+      conflictCount: 0,
       photosUploaded: 0,
       photosFailed: 0,
       skippedReason: 'Sign in with Google to synchronise queued offline records to Cloud Firestore.',
@@ -423,6 +527,7 @@ export async function processOfflineSyncQueue(
 
   let syncedCount = 0;
   let failedCount = 0;
+  let conflictCount = 0;
   let photosUploaded = 0;
   let photosFailed = 0;
 
@@ -464,7 +569,13 @@ export async function processOfflineSyncQueue(
       await localStore.removeSyncItem(item.id);
       syncedCount += 1;
     } catch (err) {
-      failedCount += 1;
+      const isConflict = err instanceof SyncConflictError;
+      if (isConflict) {
+        conflictCount += 1;
+      } else {
+        failedCount += 1;
+      }
+      const nextSyncState = isConflict ? ('conflict' as const) : ('sync_failed' as const);
       const reason = err instanceof Error ? err.message : 'Synchronisation failed';
       await localStore.enqueueSync({
         ...item,
@@ -477,7 +588,7 @@ export async function processOfflineSyncQueue(
         if (rec) {
           await localStore.saveInspection({
             ...rec,
-            syncState: 'sync_failed',
+            syncState: nextSyncState,
             syncError: reason.slice(0, 300),
           });
         }
@@ -486,7 +597,7 @@ export async function processOfflineSyncQueue(
         if (rec) {
           await localStore.saveWorkOrder({
             ...rec,
-            syncState: 'sync_failed',
+            syncState: nextSyncState,
             syncError: reason.slice(0, 300),
           });
         }
@@ -500,7 +611,7 @@ export async function processOfflineSyncQueue(
     await setMetaValue(`last_synced_at_${accountScope}`, lastSyncedAt);
   }
 
-  return { syncedCount, failedCount, photosUploaded, photosFailed, lastSyncedAt };
+  return { syncedCount, failedCount, conflictCount, photosUploaded, photosFailed, lastSyncedAt };
 }
 
 export async function pullRemoteRecordsForOrganisation(
@@ -531,8 +642,8 @@ export async function pullRemoteRecordsForOrganisation(
     for (const d of insSnap.docs) {
       const data = d.data();
       const existing = localMap.get(d.id);
-      if (existing && existing.syncState === 'pending_sync') {
-        // Preserve unsynchronised local edits over remote snapshot
+      if (existing && (existing.syncState === 'pending_sync' || existing.syncState === 'conflict')) {
+        // Preserve unsynchronised or conflicted local edits over remote snapshot
         continue;
       }
 
@@ -591,6 +702,9 @@ export async function pullRemoteRecordsForOrganisation(
           (data.photoSyncState as InspectionRecord['photoSyncState']) ||
           computePhotoSyncState(photos),
         status: data.status || 'submitted',
+        approvedByUid: String(data.approvedByUid || ''),
+        approvedAt: String(data.approvedAt || ''),
+        reviewNote: String(data.reviewNote || ''),
         syncState: 'synced',
         version: Number(data.version || 1),
         aiResults: existing?.aiResults || [],
@@ -647,4 +761,73 @@ export async function pullRemoteRecordsForOrganisation(
   }
 
   return { inspectionsPulled, workOrdersPulled };
+}
+
+export async function createOrganisationInvite(
+  orgId: string,
+  orgName: string,
+  role: UserRole = 'technician'
+): Promise<{ inviteCode: string; joinToken: string }> {
+  const user = auth.currentUser;
+  if (!user) {
+    throw new Error('Sign in with Google to generate an organisation invite code.');
+  }
+  const inviteCode = `INV_${Math.random().toString(36).slice(2, 8).toUpperCase()}`;
+  const inviteRef = doc(db, 'organisations', orgId, 'invites', inviteCode);
+  await setDoc(inviteRef, {
+    code: inviteCode,
+    orgId,
+    orgName: clampString(orgName, 120),
+    role,
+    createdByUid: user.uid,
+    active: true,
+    createdAt: serverTimestamp(),
+  });
+  return { inviteCode, joinToken: `${orgId}:${inviteCode}` };
+}
+
+export async function joinOrganisationWithInvite(
+  rawJoinToken: string
+): Promise<{ orgId: string; orgName: string; role: UserRole }> {
+  const user = auth.currentUser;
+  if (!user) {
+    throw new Error('Sign in with Google before joining an organisation.');
+  }
+  const parts = rawJoinToken.trim().split(':');
+  if (parts.length !== 2 || !parts[0] || !parts[1]) {
+    throw new Error('Invalid join code format. Expected "<orgId>:<inviteCode>".');
+  }
+  const [orgId, inviteCode] = parts;
+  const inviteSnap = await getDoc(doc(db, 'organisations', orgId, 'invites', inviteCode));
+  if (!inviteSnap.exists() || inviteSnap.data().active !== true) {
+    throw new Error('Organisation invite code is invalid or no longer active.');
+  }
+  const inviteData = inviteSnap.data();
+  const role: UserRole = inviteData.role === 'supervisor' ? 'supervisor' : 'technician';
+  const orgName = clampString(String(inviteData.orgName || 'FieldOps Organisation'), 120);
+  const displayName = clampString(user.displayName || 'Field Technician', 120) || 'Field Technician';
+
+  const batch = writeBatch(db);
+  const nowTs = serverTimestamp();
+  batch.set(doc(db, 'organisations', orgId, 'members', user.uid), {
+    uid: user.uid,
+    orgId,
+    displayName,
+    role,
+    inviteCode,
+    joinedAt: nowTs,
+    updatedAt: nowTs,
+  });
+  batch.set(
+    doc(db, 'users', user.uid),
+    {
+      defaultOrgId: orgId,
+      orgName,
+      updatedAt: nowTs,
+    },
+    { merge: true }
+  );
+  await batch.commit();
+
+  return { orgId, orgName, role };
 }
