@@ -37,29 +37,94 @@ export function InspectionStatusLabel({ status }: { status: InspectionStatus }) 
   );
 }
 
+export interface CompositeSyncDisplay {
+  kind: 'uploading' | 'synced' | 'partially_uploaded' | 'pending' | 'failed' | 'conflict' | 'local_only';
+  label: string;
+  color: string;
+}
+
+export function resolveCompositeSyncStatus(
+  state: SyncState,
+  photoSyncState?: PhotoSyncSummaryState,
+  isOnline = true,
+  isSyncing = false
+): CompositeSyncDisplay {
+  if (isSyncing) {
+    return { kind: 'uploading', label: 'Uploading...', color: 'text-blue-700' };
+  }
+  if (state === 'conflict') {
+    return {
+      kind: 'conflict',
+      label: 'Sync conflict (review required)',
+      color: 'text-red-700',
+    };
+  }
+  if (state === 'sync_failed') {
+    return {
+      kind: 'failed',
+      label: photoSyncState === 'failed' ? 'Photo upload failed' : 'Synchronisation failed',
+      color: 'text-red-700',
+    };
+  }
+  if (state === 'synced') {
+    if (photoSyncState === 'failed') {
+      return {
+        kind: 'partially_uploaded',
+        label: 'Partially uploaded (photo failed)',
+        color: 'text-red-700',
+      };
+    }
+    if (photoSyncState === 'pending' || photoSyncState === 'metadata_pending') {
+      return {
+        kind: 'partially_uploaded',
+        label:
+          photoSyncState === 'metadata_pending'
+            ? 'Partially uploaded (metadata pending)'
+            : 'Partially uploaded (photos pending)',
+        color: 'text-amber-700',
+      };
+    }
+    return { kind: 'synced', label: 'Synchronised', color: 'text-emerald-700' };
+  }
+  if (state === 'pending_sync') {
+    return {
+      kind: 'pending',
+      label: isOnline ? 'Waiting to synchronise' : 'Saved locally (offline)',
+      color: 'text-amber-700',
+    };
+  }
+  return { kind: 'local_only', label: 'Saved on this device', color: 'text-slate-700' };
+}
+
 export function SyncStateLabel({
   state,
+  photoSyncState,
   isOnline = true,
+  isSyncing = false,
 }: {
   state: SyncState;
+  photoSyncState?: PhotoSyncSummaryState;
   isOnline?: boolean;
+  isSyncing?: boolean;
 }) {
-  const config: Record<SyncState, { label: string; color: string; Icon: typeof Cloud }> = {
-    synced: { label: 'Synchronised', color: 'text-emerald-700', Icon: Cloud },
-    pending_sync: {
-      label: isOnline ? 'Waiting to synchronise' : 'Waiting for connection',
-      color: 'text-amber-700',
-      Icon: HardDrive,
-    },
-    sync_failed: { label: 'Synchronisation failed', color: 'text-red-700', Icon: AlertCircle },
-    conflict: { label: 'Sync conflict (review required)', color: 'text-red-700', Icon: AlertCircle },
-    local_only: { label: 'Saved on this device', color: 'text-slate-700', Icon: CloudOff },
-  };
-  const { label, color, Icon } = config[state];
+  const resolved = resolveCompositeSyncStatus(state, photoSyncState, isOnline, isSyncing);
+  const Icon =
+    resolved.kind === 'uploading'
+      ? UploadCloud
+      : resolved.kind === 'synced'
+        ? Cloud
+        : resolved.kind === 'partially_uploaded'
+          ? UploadCloud
+          : resolved.kind === 'pending'
+            ? HardDrive
+            : resolved.kind === 'local_only'
+              ? CloudOff
+              : AlertCircle;
+
   return (
-    <span className={`inline-flex items-center gap-1.5 text-xs font-medium whitespace-nowrap ${color}`}>
+    <span className={`inline-flex items-center gap-1.5 text-xs font-medium whitespace-nowrap ${resolved.color}`}>
       <Icon className="w-3.5 h-3.5 shrink-0" />
-      {label}
+      {resolved.label}
     </span>
   );
 }

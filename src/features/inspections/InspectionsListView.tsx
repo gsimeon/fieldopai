@@ -17,7 +17,7 @@ export function InspectionsListView({
   onNewInspection,
   onOpenInspection,
 }: InspectionsListViewProps) {
-  const { inspections } = useFieldOps();
+  const { inspections, readiness } = useFieldOps();
   const [queryText, setQueryText] = useState('');
   const [statusFilter, setStatusFilter] = useState<'all' | InspectionStatus>('all');
 
@@ -167,7 +167,11 @@ export function InspectionsListView({
                       <InspectionStatusLabel status={ins.status} />
                     </td>
                     <td className="py-3.5 px-4">
-                      <SyncStateLabel state={ins.syncState} />
+                      <SyncStateLabel
+                        state={ins.syncState}
+                        photoSyncState={ins.photoSyncState}
+                        isOnline={readiness.effectiveOnline}
+                      />
                     </td>
                     <td className="py-3.5 px-6 text-right whitespace-nowrap">
                       <button

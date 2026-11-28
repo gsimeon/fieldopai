@@ -1,5 +1,5 @@
 import { useMemo, useState } from 'react';
-import { Activity, AlertCircle, ClipboardList, Plus, Search, Wrench, X } from 'lucide-react';
+import { Activity, AlertCircle, Camera, ClipboardList, Plus, Search, Wrench, X } from 'lucide-react';
 import { useFieldOps } from '../../context/FieldOpsContext';
 import type {
   EquipmentCategory,
@@ -8,6 +8,7 @@ import type {
   WorkOrderRecord,
 } from '../../types/fieldops';
 import {
+  formatShortTimestamp,
   InspectionStatusLabel,
   PriorityLabel,
   SyncStateLabel,
@@ -111,6 +112,14 @@ export function EquipmentView() {
       unit: string;
       point: string;
       condition: string;
+      capturedAt?: string;
+    }> = [];
+    const visitPhotos: Array<{
+      id: string;
+      src: string;
+      caption: string;
+      reference: string;
+      date: string;
     }> = [];
 
     for (const ins of linkedInspections) {
@@ -127,6 +136,18 @@ export function EquipmentView() {
           unit: m.unit,
           point: m.point || '',
           condition: m.condition || '',
+          capturedAt: m.capturedAt,
+        });
+      }
+      for (const p of ins.photos ?? []) {
+        const src = p.dataUrl || p.downloadUrl || '';
+        if (!src) continue;
+        visitPhotos.push({
+          id: `${ins.id}_${p.id}`,
+          src,
+          caption: p.caption || 'Field photograph',
+          reference: ins.reference,
+          date: ins.inspectionDate || ins.createdAt.slice(0, 10),
         });
       }
     }
@@ -140,12 +161,23 @@ export function EquipmentView() {
       )
     );
 
+    const openRecommendations = linkedWorkOrders.filter(
+      (wo) => wo.status !== 'Resolved' && wo.status !== 'Closed'
+    );
+    const lastMaintenanceDate =
+      linkedInspections[0]?.inspectionDate ||
+      linkedWorkOrders[0]?.updatedAt?.slice(0, 10) ||
+      null;
+
     return {
       linkedInspections,
       linkedWorkOrders,
       faultCodes: Array.from(faultCodes.entries()),
       historicalMeasurements,
+      visitPhotos,
       partsList,
+      openRecommendations,
+      lastMaintenanceDate,
     };
   }, [inspections, selectedAsset, workOrders]);
 
@@ -294,13 +326,17 @@ export function EquipmentView() {
             </div>
             <div className="flex flex-wrap items-center gap-4 text-xs font-mono text-slate-600">
               <span>
+                Last Service:{' '}
+                <strong className="text-slate-900">{assetHistory.lastMaintenanceDate || 'None'}</strong>
+              </span>
+              <span>
                 Inspections: <strong className="text-slate-900">{assetHistory.linkedInspections.length}</strong>
               </span>
               <span>
                 Work Orders: <strong className="text-slate-900">{assetHistory.linkedWorkOrders.length}</strong>
               </span>
               <span>
-                Fault Codes: <strong className="text-slate-900">{assetHistory.faultCodes.length}</strong>
+                Photos: <strong className="text-slate-900">{assetHistory.visitPhotos.length}</strong>
               </span>
             </div>
           </div>
@@ -388,7 +424,7 @@ export function EquipmentView() {
                         {assetHistory.historicalMeasurements.slice(0, 12).map((row, idx) => (
                           <tr key={`${row.reference}_${row.label}_${idx}`}>
                             <td className="py-2 px-3 font-mono text-slate-500 whitespace-nowrap">
-                              {row.date}
+                              {row.capturedAt ? formatShortTimestamp(row.capturedAt) : row.date}
                             </td>
                             <td className="py-2 px-3 font-medium text-slate-800">{row.label}</td>
                             <td className="py-2 px-3 font-mono font-semibold text-slate-900 whitespace-nowrap">
@@ -401,6 +437,37 @@ export function EquipmentView() {
                         ))}
                       </tbody>
                     </table>
+                  </div>
+                </div>
+              )}
+
+              {/* Photographs from Previous Visits */}
+              {assetHistory.visitPhotos.length > 0 && (
+                <div className="space-y-2 pt-2">
+                  <div className="flex items-center gap-2 text-xs font-semibold uppercase tracking-wide text-slate-600">
+                    <Camera className="w-3.5 h-3.5 text-[#2563EB]" />
+                    Photographs From Previous Visits ({assetHistory.visitPhotos.length})
+                  </div>
+                  <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
+                    {assetHistory.visitPhotos.slice(0, 6).map((photo) => (
+                      <figure
+                        key={photo.id}
+                        className="border border-slate-200 rounded-lg overflow-hidden bg-slate-50"
+                      >
+                        <img
+                          src={photo.src}
+                          alt={photo.caption}
+                          referrerPolicy="no-referrer"
+                          className="w-full aspect-[4/3] object-cover"
+                        />
+                        <figcaption className="p-2 bg-white border-t border-slate-200 text-[11px]">
+                          <p className="font-medium text-slate-800 truncate">{photo.caption}</p>
+                          <p className="font-mono text-[10px] text-slate-500 mt-0.5">
+                            {photo.reference} · {photo.date}
+                          </p>
+                        </figcaption>
+                      </figure>
+                    ))}
                   </div>
                 </div>
               )}
@@ -439,6 +506,22 @@ export function EquipmentView() {
                       )}
                     </div>
                   ))}
+                </div>
+              )}
+
+              {assetHistory.openRecommendations.length > 0 && (
+                <div className="bg-blue-50/70 border border-blue-200 rounded-lg p-3.5 space-y-1.5 text-xs">
+                  <div className="font-semibold text-blue-950">
+                    Outstanding Recommendations ({assetHistory.openRecommendations.length} open)
+                  </div>
+                  <ul className="list-disc pl-4 space-y-1 text-blue-900">
+                    {assetHistory.openRecommendations.slice(0, 4).map((wo) => (
+                      <li key={wo.id}>
+                        <span className="font-mono font-semibold">{wo.reference}:</span>{' '}
+                        {wo.reportedFault}
+                      </li>
+                    ))}
+                  </ul>
                 </div>
               )}
 

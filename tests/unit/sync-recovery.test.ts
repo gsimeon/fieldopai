@@ -1,9 +1,11 @@
 import { describe, expect, it, vi } from 'vitest';
 import {
   buildApprovalEventId,
+  isScopedPhotoStoragePath,
   mapFirestoreInspectionData,
   mapRemotePhotos,
   processOfflineSyncQueue,
+  sanitizeStructuredMeasurements,
   serializePhotoMetadata,
   SyncConflictError,
   validateStructuredMeasurements,
@@ -311,21 +313,22 @@ describe('Offline Sync Queue Behavioural Recovery', () => {
 });
 
 describe('Structured Measurement Application-Boundary Validation', () => {
-  it('accepts valid numeric solar measurements with context and rejects non-numeric or empty inputs', () => {
-    expect(
-      validateStructuredMeasurements([
-        {
-          label: 'Battery Voltage',
-          value: '49.4',
-          unit: 'V',
-          point: 'DC busbar terminals',
-          condition: 'Under 5.8 kW load',
-          capturedAt: '2026-11-28T08:12:00.000Z',
-        },
-      ]).valid
-    ).toBe(true);
+  it('accepts valid numeric solar measurements with context, timestamp, and technician identity, and rejects malformed or impossible readings', () => {
+    const ok = validateStructuredMeasurements([
+      {
+        label: 'Battery Voltage',
+        value: '49.4',
+        unit: 'V',
+        point: 'DC busbar terminals',
+        condition: 'Under 5.8 kW load',
+        capturedAt: '2026-11-28T08:12:00.000Z',
+        capturedByUid: 'uid_tech_1',
+      },
+    ]);
+    expect(ok.valid).toBe(true);
+    expect(ok.fieldErrors).toEqual({});
 
-    const invalid = validateStructuredMeasurements([
+    const nonNumeric = validateStructuredMeasurements([
       {
         label: 'Battery Voltage',
         value: '49.4V approx',
@@ -334,13 +337,123 @@ describe('Structured Measurement Application-Boundary Validation', () => {
         condition: 'Under load',
       },
     ]);
-    expect(invalid.valid).toBe(false);
-    expect(invalid.errors[0]).toMatch(/valid numeric reading/i);
+    expect(nonNumeric.valid).toBe(false);
+    expect(nonNumeric.errors[0]).toMatch(/valid numeric reading/i);
+    expect(nonNumeric.fieldErrors['Battery Voltage']).toMatch(/valid numeric reading/i);
+
+    const impossibleTemp = validateStructuredMeasurements([
+      {
+        label: 'Ambient Temperature',
+        value: '950',
+        unit: '°C',
+        point: 'Inverter room',
+        condition: 'Afternoon',
+      },
+    ]);
+    expect(impossibleTemp.valid).toBe(false);
+    expect(impossibleTemp.errors[0]).toMatch(/plausible solar temperature bounds/i);
+
+    const badTimestamp = validateStructuredMeasurements([
+      {
+        label: 'PV Input Voltage',
+        value: '320',
+        unit: 'V',
+        capturedAt: 'not-a-timestamp',
+      },
+    ]);
+    expect(badTimestamp.valid).toBe(false);
+    expect(badTimestamp.errors[0]).toMatch(/ISO-8601 UTC/i);
+  });
+
+  it('strict sanitization throws a clear error instead of silently discarding invalid measurements', () => {
+    expect(() =>
+      sanitizeStructuredMeasurements(
+        [
+          {
+            label: 'Battery Voltage',
+            value: 'bad-reading',
+            unit: 'V',
+          },
+        ],
+        { strict: true }
+      )
+    ).toThrow(/Invalid electrical measurement/i);
+
+    const clean = sanitizeStructuredMeasurements(
+      [
+        {
+          label: 'Battery Voltage',
+          value: '49.4',
+          unit: 'V',
+          point: 'DC busbar',
+          condition: 'Under load',
+          capturedAt: '2026-11-28T08:12:00.000Z',
+          capturedByUid: 'uid_tech_1',
+        },
+      ],
+      { strict: true }
+    );
+    expect(clean[0].capturedByUid).toBe('uid_tech_1');
+    expect(clean[0].capturedAt).toBe('2026-11-28T08:12:00.000Z');
   });
 });
 
-describe('Canonical Photo Metadata Alignment & Round-Trip', () => {
-  it('preserves exact id, capturedAt, mimeType, caption, uploadState and keeps downloadUrl distinct from local dataUrl', () => {
+describe('Canonical Photo Metadata Alignment & Relational Integrity', () => {
+  it('enforces org/inspection storagePath scoping and requires path + https URL for uploaded state', () => {
+    expect(
+      isScopedPhotoStoragePath(
+        'organisations/org_1/inspections/ins_100/ph_1.jpg',
+        'org_1',
+        'ins_100'
+      )
+    ).toBe(true);
+    expect(
+      isScopedPhotoStoragePath(
+        'organisations/org_OTHER/inspections/ins_100/ph_1.jpg',
+        'org_1',
+        'ins_100'
+      )
+    ).toBe(false);
+    expect(
+      isScopedPhotoStoragePath(
+        'organisations/org_1/inspections/ins_OTHER/ph_1.jpg',
+        'org_1',
+        'ins_100'
+      )
+    ).toBe(false);
+
+    const serialized = serializePhotoMetadata(
+      [
+        {
+          id: 'ph_spoofed_path',
+          dataUrl: 'data:image/jpeg;base64,AAA',
+          mimeType: 'image/jpeg',
+          caption: 'Cross-inspection path must be stripped',
+          capturedAt: '2026-11-28T08:15:00.000Z',
+          storagePath: 'organisations/org_1/inspections/ins_OTHER/ph_spoofed.jpg',
+          downloadUrl: 'https://storage.example.test/ph_spoofed.jpg',
+          uploadState: 'uploaded',
+        },
+        {
+          id: 'ph_missing_url',
+          dataUrl: '',
+          mimeType: 'image/jpeg',
+          caption: 'Missing downloadUrl cannot stay uploaded',
+          capturedAt: '2026-11-28T08:16:00.000Z',
+          storagePath: 'organisations/org_1/inspections/ins_100/ph_missing_url.jpg',
+          downloadUrl: '',
+          uploadState: 'uploaded',
+        },
+      ],
+      { orgId: 'org_1', inspectionId: 'ins_100' }
+    );
+
+    expect(serialized[0].storagePath).toBe('');
+    expect(serialized[0].uploadState).toBe('local_only');
+    expect(serialized[1].uploadState).toBe('failed');
+  });
+
+  it('preserves exact id, capturedAt, mimeType, caption, uploadState, keeps downloadUrl distinct from local dataUrl, and leaves no stale metadata when photos are deleted or replaced', () => {
     const photos: InspectionPhoto[] = [
       {
         id: 'ph_failed_first',
@@ -362,7 +475,10 @@ describe('Canonical Photo Metadata Alignment & Round-Trip', () => {
       },
     ];
 
-    const serialized = serializePhotoMetadata(photos);
+    const serialized = serializePhotoMetadata(photos, {
+      orgId: 'org_1',
+      inspectionId: 'ins_100',
+    });
     expect(serialized).toHaveLength(2);
 
     const restored = mapRemotePhotos({
@@ -390,6 +506,26 @@ describe('Canonical Photo Metadata Alignment & Round-Trip', () => {
     expect(restored[1].downloadUrl).toBe('https://storage.example.test/ph_uploaded_second.png');
     expect(restored[1].dataUrl).toBe(''); // Remote-only photo must NOT spoof local dataUrl
     expect(restored[1].uploadState).toBe('uploaded');
+
+    // Deleting ph_failed_first and replacing with ph_replacement_3 leaves zero stale metadata
+    const afterReplacement = serializePhotoMetadata(
+      [
+        photos[1],
+        {
+          id: 'ph_replacement_3',
+          dataUrl: 'data:image/jpeg;base64,DDD',
+          mimeType: 'image/jpeg',
+          caption: 'Clean battery terminal after retorque',
+          capturedAt: '2026-11-28T08:40:00.000Z',
+          storagePath: 'organisations/org_1/inspections/ins_100/ph_replacement_3.jpg',
+          downloadUrl: 'https://storage.example.test/ph_replacement_3.jpg',
+          uploadState: 'uploaded',
+        },
+      ],
+      { orgId: 'org_1', inspectionId: 'ins_100' }
+    );
+    expect(afterReplacement.map((p) => p.id)).toEqual(['ph_uploaded_second', 'ph_replacement_3']);
+    expect(afterReplacement.some((p) => p.id === 'ph_failed_first')).toBe(false);
   });
 });
 

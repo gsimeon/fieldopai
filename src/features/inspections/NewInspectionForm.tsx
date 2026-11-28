@@ -428,6 +428,7 @@ export function NewInspectionForm({
         point: measurementPoint.trim(),
         condition: measurementCondition.trim(),
         capturedAt: readingCapturedAt,
+        capturedByUid: user.uid,
       }));
 
     const measurementValidation = validateStructuredMeasurements(structuredMeasurements);
@@ -833,57 +834,117 @@ export function NewInspectionForm({
             </p>
           </div>
 
-          <div className="grid grid-cols-2 sm:grid-cols-3 gap-3 p-3.5 bg-slate-50 border border-slate-200 rounded-lg">
+          <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-3 p-3.5 bg-slate-50 border border-slate-200 rounded-lg">
             {[
               { key: 'batteryVoltage', label: 'Battery Voltage', unit: 'V', placeholder: '49.4' },
               { key: 'pvVoltage', label: 'PV Input Voltage', unit: 'V', placeholder: '320' },
               { key: 'acVoltage', label: 'AC Output Voltage', unit: 'V', placeholder: '230' },
               { key: 'batteryCurrent', label: 'Battery Current', unit: 'A', placeholder: '42' },
-              { key: 'ambientTemp', label: 'Ambient Temp', unit: '°C', placeholder: '37' },
+              { key: 'ambientTemp', label: 'Ambient Temperature', unit: '°C', placeholder: '37' },
               { key: 'acLoad', label: 'AC Load', unit: 'kW', placeholder: '5.8' },
-            ].map((field) => (
-              <label key={field.key} className="block space-y-1">
-                <span className="text-[11px] font-medium text-slate-600">
-                  {field.label} ({field.unit})
-                </span>
-                <input
-                  type="text"
-                  inputMode="decimal"
-                  value={structuredReadings[field.key] || ''}
-                  onChange={(e) =>
-                    setStructuredReadings((prev) => ({
-                      ...prev,
-                      [field.key]: e.target.value,
-                    }))
-                  }
-                  placeholder={field.placeholder}
-                  className="w-full px-2.5 py-1.5 text-xs border border-slate-200 rounded-md bg-white font-mono"
-                />
-              </label>
-            ))}
+            ].map((field) => {
+              const rawVal = structuredReadings[field.key] || '';
+              const trimmed = rawVal.trim();
+              const liveError = trimmed
+                ? validateStructuredMeasurements([
+                    {
+                      label: field.label,
+                      value: trimmed,
+                      unit: field.unit,
+                      point: measurementPoint.trim(),
+                      condition: measurementCondition.trim(),
+                    },
+                  ]).fieldErrors[field.label]
+                : undefined;
+              return (
+                <label key={field.key} className="block space-y-1">
+                  <span className="text-xs font-medium text-slate-700">
+                    {field.label} ({field.unit})
+                  </span>
+                  <input
+                    type="text"
+                    inputMode="decimal"
+                    value={rawVal}
+                    onChange={(e) =>
+                      setStructuredReadings((prev) => ({
+                        ...prev,
+                        [field.key]: e.target.value,
+                      }))
+                    }
+                    placeholder={field.placeholder}
+                    aria-invalid={Boolean(liveError)}
+                    className={`w-full px-3 py-2 min-h-[44px] text-sm border rounded-md bg-white font-mono ${
+                      liveError
+                        ? 'border-red-400 text-red-900 focus:outline-none focus:ring-2 focus:ring-red-200'
+                        : 'border-slate-200 text-slate-900'
+                    }`}
+                  />
+                  {liveError && (
+                    <span className="block text-[11px] text-red-700 leading-snug">
+                      {liveError}
+                    </span>
+                  )}
+                </label>
+              );
+            })}
           </div>
 
           <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-            <label className="block space-y-1.5">
-              <span className="text-xs font-medium text-slate-700">Measurement Point</span>
-              <input
-                type="text"
-                value={measurementPoint}
-                onChange={(e) => setMeasurementPoint(e.target.value)}
-                placeholder="e.g. DC busbar terminals, String 1 combiner"
-                className="w-full px-3 py-2.5 min-h-[44px] text-sm border border-slate-200 rounded-lg"
-              />
-            </label>
-            <label className="block space-y-1.5">
-              <span className="text-xs font-medium text-slate-700">Operating Condition</span>
-              <input
-                type="text"
-                value={measurementCondition}
-                onChange={(e) => setMeasurementCondition(e.target.value)}
-                placeholder="e.g. Under load (5.8 kW), No-load / at rest, Peak sun"
-                className="w-full px-3 py-2.5 min-h-[44px] text-sm border border-slate-200 rounded-lg"
-              />
-            </label>
+            <div className="space-y-1.5">
+              <label className="block space-y-1.5">
+                <span className="text-xs font-medium text-slate-700">Measurement Point</span>
+                <input
+                  type="text"
+                  value={measurementPoint}
+                  onChange={(e) => setMeasurementPoint(e.target.value)}
+                  placeholder="e.g. DC busbar terminals, String 1 combiner"
+                  className="w-full px-3 py-2.5 min-h-[44px] text-sm border border-slate-200 rounded-lg"
+                />
+              </label>
+              <div className="flex flex-wrap gap-1.5">
+                {[
+                  'DC busbar terminals',
+                  'Battery bank terminals',
+                  'PV string combiner',
+                  'Inverter AC output',
+                ].map((preset) => (
+                  <button
+                    key={preset}
+                    type="button"
+                    onClick={() => setMeasurementPoint(preset)}
+                    className="px-2.5 py-1 min-h-[32px] text-[11px] font-medium text-slate-700 bg-slate-100 hover:bg-slate-200 rounded border border-slate-200"
+                  >
+                    {preset}
+                  </button>
+                ))}
+              </div>
+            </div>
+            <div className="space-y-1.5">
+              <label className="block space-y-1.5">
+                <span className="text-xs font-medium text-slate-700">Operating Condition</span>
+                <input
+                  type="text"
+                  value={measurementCondition}
+                  onChange={(e) => setMeasurementCondition(e.target.value)}
+                  placeholder="e.g. Under load (5.8 kW), No-load / at rest, Peak sun"
+                  className="w-full px-3 py-2.5 min-h-[44px] text-sm border border-slate-200 rounded-lg"
+                />
+              </label>
+              <div className="flex flex-wrap gap-1.5">
+                {['Under load', 'No-load / at rest', 'Peak solar irradiance', 'Grid absent'].map(
+                  (preset) => (
+                    <button
+                      key={preset}
+                      type="button"
+                      onClick={() => setMeasurementCondition(preset)}
+                      className="px-2.5 py-1 min-h-[32px] text-[11px] font-medium text-slate-700 bg-slate-100 hover:bg-slate-200 rounded border border-slate-200"
+                    >
+                      {preset}
+                    </button>
+                  )
+                )}
+              </div>
+            </div>
           </div>
 
           <label className="block space-y-1.5">

@@ -132,13 +132,59 @@ describe('Security & Sync Hardening Invariants', () => {
     expect(equipmentSection).not.toContain('isDemoData');
   });
 
-  it('validates every structured measurement and canonical photoMetadata element in firestore.rules', () => {
+  it('validates every structured measurement and canonical photoMetadata element with relational integrity in firestore.rules', () => {
     const rules = readFileSync(resolve(process.cwd(), 'firestore.rules'), 'utf8');
+    expect(rules).toContain('function isIsoUtcTimestamp(ts)');
+    expect(rules).toContain('function isValidPhotoStoragePath(path, orgId, inspectionId)');
     expect(rules).toContain('function isValidStructuredMeasurement(m)');
+    expect(rules).toContain("m.value.matches('^-?[0-9]+(\\\\.[0-9]+)?$')");
     expect(rules).toContain('function areValidStructuredMeasurements(items)');
-    expect(rules).toContain('function isValidPhotoMetadataItem(p)');
-    expect(rules).toContain('function areValidPhotoMetadataList(items)');
+    expect(rules).toContain('function isValidPhotoMetadataItem(p, orgId, inspectionId)');
+    expect(rules).toContain('function areValidPhotoMetadataList(items, orgId, inspectionId)');
+    expect(rules).toContain('function allPhotoMetadataUploaded(items)');
     expect(rules).toContain('areValidStructuredMeasurements(data.structuredMeasurements)');
-    expect(rules).toContain("(!('photoMetadata' in data) || areValidPhotoMetadataList(data.photoMetadata))");
+    expect(rules).toContain(
+      "(!('photoMetadata' in data) || (areValidPhotoMetadataList(data.photoMetadata, orgId, inspectionId) && data.photoMetadata.size() == data.photoCount))"
+    );
+    expect(rules).toContain(
+      "(data.photoSyncState != 'synced' || !('photoMetadata' in data) || allPhotoMetadataUploaded(data.photoMetadata))"
+    );
+  });
+
+  it('aligns server.ts Express JSON body limit with worst-case 3-image Base64 payload budget', () => {
+    const serverSrc = readFileSync(resolve(process.cwd(), 'server.ts'), 'utf8');
+    expect(serverSrc).toContain('const MAX_IMAGES_PER_REQUEST = 3;');
+    expect(serverSrc).toContain('const MAX_DECODED_IMAGE_BYTES = 2.5 * 1024 * 1024;');
+    expect(serverSrc).toContain("const EXPRESS_JSON_BODY_LIMIT = '12mb';");
+    expect(serverSrc).toContain('app.use(express.json({ limit: EXPRESS_JSON_BODY_LIMIT }));');
+
+    // Mathematical verification: 3 * 2.5 MB * 1.37 Base64 + 64 KB JSON/text overhead < 12 MB
+    const worstCaseBytes = Math.ceil(2.5 * 1024 * 1024 * 1.37) * 3 + 64 * 1024;
+    const parserLimitBytes = 12 * 1024 * 1024;
+    expect(worstCaseBytes).toBeLessThan(parserLimitBytes);
+  });
+
+  it('never displays green Synchronised when inspection doc synced but photos are pending, metadata_pending, or failed', async () => {
+    const { resolveCompositeSyncStatus } = await import('../../src/components/common/StatusIndicators');
+
+    const pendingPhotos = resolveCompositeSyncStatus('synced', 'pending', true, false);
+    expect(pendingPhotos.kind).toBe('partially_uploaded');
+    expect(pendingPhotos.color).not.toContain('emerald');
+
+    const metaPending = resolveCompositeSyncStatus('synced', 'metadata_pending', true, false);
+    expect(metaPending.kind).toBe('partially_uploaded');
+    expect(metaPending.color).not.toContain('emerald');
+
+    const failedPhoto = resolveCompositeSyncStatus('synced', 'failed', true, false);
+    expect(failedPhoto.kind).toBe('partially_uploaded');
+    expect(failedPhoto.color).toContain('red');
+
+    const allDone = resolveCompositeSyncStatus('synced', 'synced', true, false);
+    expect(allDone.kind).toBe('synced');
+    expect(allDone.color).toContain('emerald');
+
+    const uploading = resolveCompositeSyncStatus('pending_sync', 'pending', true, true);
+    expect(uploading.kind).toBe('uploading');
   });
 });
+

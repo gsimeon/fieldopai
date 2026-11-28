@@ -107,7 +107,7 @@ export function ServiceReportsView({ initialInspectionId }: ServiceReportsViewPr
           Create an inspection to preview and export a formal maintenance service report.
         </div>
       ) : (
-        <article className="print-only-report bg-white border border-slate-200 rounded-xl p-8 lg:p-10 max-w-4xl mx-auto space-y-8">
+        <article className="print-only-report bg-white border border-slate-200 rounded-xl p-6 sm:p-8 lg:p-10 max-w-4xl mx-auto space-y-8 print:border-0 print:p-0 print:max-w-none">
           {inspection.isDemoData && (
             <div className="bg-amber-50 border-2 border-amber-400 rounded-lg px-4 py-3 text-xs text-amber-950 font-medium">
               <strong className="uppercase tracking-wide">DEMO DATA — NOT FOR CUSTOMER EVIDENCE:</strong>{' '}
@@ -195,6 +195,7 @@ export function ServiceReportsView({ initialInspectionId }: ServiceReportsViewPr
                           <th className="py-1.5 px-2.5">Reading</th>
                           <th className="py-1.5 px-2.5">Value</th>
                           <th className="py-1.5 px-2.5">Point / Condition</th>
+                          <th className="py-1.5 px-2.5">Captured</th>
                         </tr>
                       </thead>
                       <tbody className="divide-y divide-slate-100">
@@ -206,6 +207,9 @@ export function ServiceReportsView({ initialInspectionId }: ServiceReportsViewPr
                             </td>
                             <td className="py-1.5 px-2.5 text-slate-600">
                               {[m.point, m.condition].filter(Boolean).join(' · ') || '—'}
+                            </td>
+                            <td className="py-1.5 px-2.5 font-mono text-[11px] text-slate-500 whitespace-nowrap">
+                              {m.capturedAt ? formatShortTimestamp(m.capturedAt) : '—'}
                             </td>
                           </tr>
                         ))}
@@ -324,21 +328,42 @@ export function ServiceReportsView({ initialInspectionId }: ServiceReportsViewPr
             )}
           </section>
 
-          {/* Linked Work Orders */}
+          {/* Linked Work Orders & Corrective Actions */}
           {linkedWorkOrders.length > 0 && (
-            <section className="space-y-2 border-t border-slate-200 pt-6">
-              <h3 className="text-sm font-bold text-slate-900">4. Associated Work Orders</h3>
+            <section className="space-y-3 border-t border-slate-200 pt-6">
+              <h3 className="text-sm font-bold text-slate-900">
+                4. Corrective Actions, Parts &amp; Associated Work Orders
+              </h3>
               <div className="divide-y divide-slate-100 border border-slate-200 rounded-lg">
                 {linkedWorkOrders.map((wo) => (
-                  <div key={wo.id} className="p-3.5 text-xs flex flex-wrap justify-between gap-2">
-                    <div>
-                      <span className="font-mono font-semibold text-slate-900">{wo.reference}</span>
-                      <span className="mx-2 text-slate-300">·</span>
-                      <span className="text-slate-700">{wo.reportedFault}</span>
+                  <div key={wo.id} className="p-4 text-xs space-y-2">
+                    <div className="flex flex-wrap justify-between gap-2">
+                      <div>
+                        <span className="font-mono font-semibold text-slate-900">{wo.reference}</span>
+                        <span className="mx-2 text-slate-300">·</span>
+                        <span className="text-slate-800 font-medium">{wo.reportedFault}</span>
+                      </div>
+                      <span className="font-semibold text-slate-800 whitespace-nowrap">
+                        {wo.priority} · {wo.status}
+                      </span>
                     </div>
-                    <span className="font-semibold text-slate-800">
-                      {wo.priority} · {wo.status}
-                    </span>
+                    {wo.recommendedSteps && (
+                      <p className="text-slate-700 whitespace-pre-line leading-relaxed">
+                        <strong className="text-slate-900">Corrective Steps:</strong>{' '}
+                        {wo.recommendedSteps}
+                      </p>
+                    )}
+                    {wo.requiredParts && (
+                      <p className="text-slate-700">
+                        <strong className="text-slate-900">Replacement Parts &amp; Tools:</strong>{' '}
+                        {wo.requiredParts}
+                      </p>
+                    )}
+                    {wo.supervisorNote && (
+                      <p className="text-slate-600 italic">
+                        Supervisor Note: “{wo.supervisorNote}”
+                      </p>
+                    )}
                   </div>
                 ))}
               </div>

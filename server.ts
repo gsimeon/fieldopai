@@ -127,8 +127,12 @@ function getGenAIClient(): GoogleGenAI {
   });
 }
 
-// Strict request validation schema
-const MAX_BASE64_IMAGE_CHARS = Math.ceil(2.5 * 1024 * 1024 * 1.37); // ~2.5 MB decoded
+// Strict request validation schema — deliberate total payload budget:
+// 3 images * 2.5 MB decoded * ~1.37 Base64 expansion ≈ 10.28 MB + JSON & text headroom < 12 MB parser limit.
+const MAX_IMAGES_PER_REQUEST = 3;
+const MAX_DECODED_IMAGE_BYTES = 2.5 * 1024 * 1024;
+const MAX_BASE64_IMAGE_CHARS = Math.ceil(MAX_DECODED_IMAGE_BYTES * 1.37);
+const EXPRESS_JSON_BODY_LIMIT = '12mb';
 
 const InferRequestSchema = z.object({
   task: z
@@ -158,7 +162,7 @@ const InferRequestSchema = z.object({
         caption: z.string().max(200).optional(),
       })
     )
-    .max(3, 'At most 3 photographs can be analysed per request.')
+    .max(MAX_IMAGES_PER_REQUEST, `At most ${MAX_IMAGES_PER_REQUEST} photographs can be analysed per request.`)
     .optional()
     .default([]),
 });
@@ -324,7 +328,7 @@ async function startServer() {
   const app = express();
   const httpServer = http.createServer(app);
   app.set('trust proxy', TRUST_PROXY_HOPS);
-  app.use(express.json({ limit: '10mb' }));
+  app.use(express.json({ limit: EXPRESS_JSON_BODY_LIMIT }));
 
   // Basic hardening headers for API responses
   app.use('/api', (_req, res, next) => {

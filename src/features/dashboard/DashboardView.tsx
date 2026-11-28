@@ -354,7 +354,11 @@ export function DashboardView({
                         <InspectionStatusLabel status={item.status} />
                       </td>
                       <td className="py-3.5 px-4">
-                        <SyncStateLabel state={item.syncState} />
+                        <SyncStateLabel
+                          state={item.syncState}
+                          photoSyncState={item.photoSyncState}
+                          isOnline={readiness.effectiveOnline}
+                        />
                       </td>
                       <td className="py-3.5 px-6 text-right whitespace-nowrap">
                         <button

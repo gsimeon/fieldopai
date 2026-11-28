@@ -112,6 +112,7 @@ export interface StructuredMeasurement {
   point?: string;
   condition?: string;
   capturedAt?: string;
+  capturedByUid?: string;
 }
 
 export interface RemoteInspectionSnapshot {

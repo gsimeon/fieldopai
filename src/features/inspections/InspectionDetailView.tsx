@@ -320,6 +320,7 @@ export function InspectionDetailView({
             <span className="text-slate-300">·</span>
             <SyncStateLabel
               state={inspection.syncState}
+              photoSyncState={inspection.photoSyncState}
               isOnline={readiness.effectiveOnline}
             />
             {inspection.photos.length > 0 && (

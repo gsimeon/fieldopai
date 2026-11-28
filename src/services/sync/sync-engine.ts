@@ -68,44 +68,125 @@ export function assertVersionMatch(
   }
 }
 
+const ISO_UTC_REGEX = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,3})?Z$/;
+const NUMERIC_READING_REGEX = /^-?\d+(?:\.\d+)?$/;
+const SAFE_ID_REGEX = /^[a-zA-Z0-9_-]{1,128}$/;
+
+function normalizeIsoUtc(raw: unknown, fallback?: string): string {
+  if (typeof raw === 'string') {
+    const trimmed = raw.trim();
+    if (ISO_UTC_REGEX.test(trimmed)) return trimmed;
+    const parsed = Date.parse(trimmed);
+    if (!Number.isNaN(parsed)) return new Date(parsed).toISOString();
+  }
+  return fallback ?? new Date().toISOString();
+}
+
+export function isScopedPhotoStoragePath(
+  storagePath: string,
+  orgId: string,
+  inspectionId: string
+): boolean {
+  if (!storagePath || storagePath.length > 400) return false;
+  const prefix = `organisations/${orgId}/inspections/${inspectionId}/`;
+  if (!storagePath.startsWith(prefix)) return false;
+  const filename = storagePath.slice(prefix.length);
+  return /^[a-zA-Z0-9._-]+$/.test(filename);
+}
+
+function checkUnitPlausibility(num: number, unit: string, label: string): string | null {
+  if (!Number.isFinite(num)) {
+    return `Measurement "${label}" must be a finite numeric value.`;
+  }
+  const u = unit.trim().toLowerCase();
+  if (u === '°c' || u === 'c') {
+    if (num < -50 || num > 250) {
+      return `Measurement "${label}" (${num} ${unit}) is outside plausible solar temperature bounds (-50 to 250 °C).`;
+    }
+  } else if (u === 'v') {
+    if (num < -2000 || num > 2000) {
+      return `Measurement "${label}" (${num} V) is outside plausible solar voltage bounds (-2000 to 2000 V).`;
+    }
+  } else if (u === 'a') {
+    if (num < -2000 || num > 2000) {
+      return `Measurement "${label}" (${num} A) is outside plausible solar current bounds (-2000 to 2000 A).`;
+    }
+  } else if (u === 'kw') {
+    if (num < 0 || num > 10000) {
+      return `Measurement "${label}" (${num} kW) is outside plausible power bounds (0 to 10,000 kW).`;
+    }
+  } else if (u === '%') {
+    if (num < 0 || num > 100) {
+      return `Measurement "${label}" (${num}%) must be between 0 and 100%.`;
+    }
+  } else if (u === 'ω' || u === 'ohm' || u === 'ohms') {
+    if (num < 0 || num > 10_000_000) {
+      return `Measurement "${label}" (${num} ${unit}) must be between 0 and 10,000,000 Ω.`;
+    }
+  } else if (Math.abs(num) > 100_000) {
+    return `Measurement "${label}" (${num}) exceeds plausible field reading range.`;
+  }
+  return null;
+}
+
 export function validateStructuredMeasurements(
   items: InspectionRecord['structuredMeasurements']
-): { valid: boolean; errors: string[] } {
+): { valid: boolean; errors: string[]; fieldErrors: Record<string, string> } {
   const errors: string[] = [];
-  if (!Array.isArray(items)) return { valid: true, errors };
+  const fieldErrors: Record<string, string> = {};
+  if (!Array.isArray(items)) return { valid: true, errors, fieldErrors };
   if (items.length > 20) {
     errors.push('At most 20 structured electrical measurements may be recorded per inspection.');
   }
-  const numericPattern = /^-?\d+(?:\.\d+)?$/;
+  const recordErr = (key: string, msg: string) => {
+    errors.push(msg);
+    if (!fieldErrors[key]) fieldErrors[key] = msg;
+  };
   items.slice(0, 20).forEach((item, idx) => {
     const label = (item?.label || '').trim();
+    const errKey = label || `#${idx + 1}`;
     const value = (item?.value || '').trim();
     const unit = (item?.unit || '').trim();
     const point = (item?.point || '').trim();
     const condition = (item?.condition || '').trim();
+    const capturedAt = typeof item?.capturedAt === 'string' ? item.capturedAt.trim() : '';
+    const capturedByUid = typeof item?.capturedByUid === 'string' ? item.capturedByUid.trim() : '';
+
     if (!label || label.length > 80) {
-      errors.push(`Measurement #${idx + 1} requires a label between 1 and 80 characters.`);
+      recordErr(errKey, `Measurement #${idx + 1} requires a label between 1 and 80 characters.`);
     }
     if (!value || value.length > 40) {
-      errors.push(`Measurement "${label || `#${idx + 1}`}" requires a value between 1 and 40 characters.`);
-    } else if (!numericPattern.test(value)) {
-      errors.push(`Measurement "${label || `#${idx + 1}`}" must be a valid numeric reading (got "${value}").`);
+      recordErr(errKey, `Measurement "${errKey}" requires a value between 1 and 40 characters.`);
+    } else if (!NUMERIC_READING_REGEX.test(value)) {
+      recordErr(errKey, `Measurement "${errKey}" must be a valid numeric reading (got "${value}").`);
+    } else {
+      const plausibilityErr = checkUnitPlausibility(Number(value), unit, errKey);
+      if (plausibilityErr) {
+        recordErr(errKey, plausibilityErr);
+      }
     }
     if (unit.length > 24) {
-      errors.push(`Measurement "${label || `#${idx + 1}`}" unit exceeds 24 characters.`);
+      recordErr(errKey, `Measurement "${errKey}" unit exceeds 24 characters.`);
     }
     if (point.length > 80) {
-      errors.push(`Measurement "${label || `#${idx + 1}`}" measurement point exceeds 80 characters.`);
+      recordErr(errKey, `Measurement "${errKey}" measurement point exceeds 80 characters.`);
     }
     if (condition.length > 80) {
-      errors.push(`Measurement "${label || `#${idx + 1}`}" operating condition exceeds 80 characters.`);
+      recordErr(errKey, `Measurement "${errKey}" operating condition exceeds 80 characters.`);
+    }
+    if (capturedAt && (!ISO_UTC_REGEX.test(capturedAt) || Number.isNaN(Date.parse(capturedAt)))) {
+      recordErr(errKey, `Measurement "${errKey}" has an invalid ISO-8601 UTC capture timestamp.`);
+    }
+    if (capturedByUid && !SAFE_ID_REGEX.test(capturedByUid)) {
+      recordErr(errKey, `Measurement "${errKey}" has an invalid technician identity.`);
     }
   });
-  return { valid: errors.length === 0, errors };
+  return { valid: errors.length === 0, errors, fieldErrors };
 }
 
 export function sanitizeStructuredMeasurements(
-  items: InspectionRecord['structuredMeasurements']
+  items: InspectionRecord['structuredMeasurements'],
+  options?: { strict?: boolean }
 ): Array<{
   label: string;
   value: string;
@@ -113,23 +194,35 @@ export function sanitizeStructuredMeasurements(
   point: string;
   condition: string;
   capturedAt?: string;
+  capturedByUid?: string;
 }> {
   if (!Array.isArray(items)) return [];
+  if (options?.strict) {
+    const check = validateStructuredMeasurements(items);
+    if (!check.valid) {
+      throw new Error(`Invalid electrical measurement: ${check.errors[0]}`);
+    }
+  }
   return items
     .filter((item) => item && typeof item.label === 'string' && typeof item.value === 'string')
     .slice(0, 20)
     .map((item) => {
-      const capturedAt =
+      const rawCapturedAt =
         typeof item.capturedAt === 'string' && item.capturedAt.trim().length > 0
-          ? clampString(item.capturedAt, 64)
+          ? normalizeIsoUtc(item.capturedAt)
+          : undefined;
+      const rawCapturedByUid =
+        typeof item.capturedByUid === 'string' && SAFE_ID_REGEX.test(item.capturedByUid.trim())
+          ? item.capturedByUid.trim()
           : undefined;
       return {
         label: clampString(item.label, 80),
-        value: clampString(item.value, 40),
+        value: clampString(item.value.trim(), 40),
         unit: clampString(item.unit || '', 24),
         point: clampString(item.point || '', 80),
         condition: clampString(item.condition || '', 80),
-        ...(capturedAt ? { capturedAt } : {}),
+        ...(rawCapturedAt ? { capturedAt: rawCapturedAt } : {}),
+        ...(rawCapturedByUid ? { capturedByUid: rawCapturedByUid } : {}),
       };
     });
 }
@@ -170,25 +263,43 @@ function sanitizePhotoId(rawId: unknown, fallbackIndex: number): string {
   return cleaned.length > 0 ? cleaned : `ph_${fallbackIndex}`;
 }
 
-export function serializePhotoMetadata(photos: InspectionPhoto[]): SyncedPhotoMetadata[] {
+export function serializePhotoMetadata(
+  photos: InspectionPhoto[],
+  scope?: { orgId: string; inspectionId: string }
+): SyncedPhotoMetadata[] {
   if (!Array.isArray(photos)) return [];
   return photos.slice(0, 20).map((p, idx) => {
     const mimeType = (
       VALID_PHOTO_MIMES.has(p.mimeType) ? p.mimeType : 'image/jpeg'
     ) as SyncedPhotoMetadata['mimeType'];
-    const uploadState: PhotoUploadState =
+    const rawStoragePath = clampString(p.storagePath || '', 400);
+    const storagePath =
+      scope && rawStoragePath && !isScopedPhotoStoragePath(rawStoragePath, scope.orgId, scope.inspectionId)
+        ? ''
+        : rawStoragePath;
+    const rawDownloadUrl = clampString(p.downloadUrl || '', 1000);
+    const downloadUrl = rawDownloadUrl.startsWith('https://') ? rawDownloadUrl : '';
+
+    const hasValidRemoteEvidence = Boolean(storagePath && downloadUrl);
+    let uploadState: PhotoUploadState =
       p.uploadState && VALID_UPLOAD_STATES.has(p.uploadState)
         ? p.uploadState
-        : p.downloadUrl
+        : hasValidRemoteEvidence
           ? 'uploaded'
           : 'local_only';
+
+    // Relational integrity: never mark a photo as 'uploaded' unless both scoped storagePath and https downloadUrl exist
+    if (uploadState === 'uploaded' && !hasValidRemoteEvidence) {
+      uploadState = p.dataUrl ? 'local_only' : 'failed';
+    }
+
     return {
       id: sanitizePhotoId(p.id, idx),
       caption: clampString(p.caption || 'Field photo', 180),
       mimeType,
-      capturedAt: clampString(p.capturedAt || new Date().toISOString(), 64),
-      storagePath: clampString(p.storagePath || '', 400),
-      downloadUrl: clampString(p.downloadUrl || '', 1000),
+      capturedAt: normalizeIsoUtc(p.capturedAt),
+      storagePath,
+      downloadUrl,
       uploadState,
     };
   });
@@ -465,9 +576,14 @@ async function syncInspectionToFirestore(
   photosUploaded: number;
   photosFailed: number;
 }> {
+  // Enforce strict measurement validation before any Firestore write — never silently discard invalid readings.
+  const validatedMeasurements = sanitizeStructuredMeasurements(record.structuredMeasurements, {
+    strict: true,
+  });
   const docRef = doc(db, 'organisations', orgId, 'inspections', record.id);
+  const photoScope = { orgId, inspectionId: record.id };
 
-  const initialPhotoMetadata = serializePhotoMetadata(record.photos);
+  const initialPhotoMetadata = serializePhotoMetadata(record.photos, photoScope);
   const initialCaptions = initialPhotoMetadata.map((p) => p.caption);
   const initialPaths = initialPhotoMetadata.map((p) => p.storagePath);
   const initialUrls = initialPhotoMetadata.map((p) => p.downloadUrl);
@@ -513,7 +629,7 @@ async function syncInspectionToFirestore(
         errorCodes: clampString(record.errorCodes, 200),
         observedSymptoms: clampString(record.observedSymptoms, 2000),
         measurements: clampString(record.measurements, 1000),
-        structuredMeasurements: sanitizeStructuredMeasurements(record.structuredMeasurements),
+        structuredMeasurements: validatedMeasurements,
         isDemoData: Boolean(existingData.isDemoData ?? record.isDemoData),
         actionsPerformed: clampString(record.actionsPerformed, 2000),
         additionalNotes: clampString(record.additionalNotes, 2000),
@@ -575,7 +691,7 @@ async function syncInspectionToFirestore(
       errorCodes: clampString(record.errorCodes, 200),
       observedSymptoms: clampString(record.observedSymptoms, 2000),
       measurements: clampString(record.measurements, 1000),
-      structuredMeasurements: sanitizeStructuredMeasurements(record.structuredMeasurements),
+      structuredMeasurements: validatedMeasurements,
       isDemoData: Boolean(record.isDemoData),
       actionsPerformed: clampString(record.actionsPerformed, 2000),
       additionalNotes: clampString(record.additionalNotes, 2000),
@@ -611,7 +727,7 @@ async function syncInspectionToFirestore(
       updatedPhotos.some((p) => p.uploadState === 'uploaded'));
 
   if (needsMetadataCommit) {
-    const finalPhotoMetadata = serializePhotoMetadata(updatedPhotos);
+    const finalPhotoMetadata = serializePhotoMetadata(updatedPhotos, photoScope);
     const photoCaptions = finalPhotoMetadata.map((p) => p.caption);
     const photoStoragePaths = finalPhotoMetadata.map((p) => p.storagePath);
     const photoDownloadUrls = finalPhotoMetadata.map((p) => p.downloadUrl);
