@@ -187,6 +187,32 @@ export function ServiceReportsView({ initialInspectionId }: ServiceReportsViewPr
               </div>
               <div>
                 <p className="text-xs font-semibold text-slate-500">Recorded Measurements</p>
+                {inspection.structuredMeasurements && inspection.structuredMeasurements.length > 0 && (
+                  <div className="mt-1.5 mb-2 border border-slate-200 rounded-lg overflow-x-auto">
+                    <table className="w-full text-left border-collapse text-xs">
+                      <thead>
+                        <tr className="bg-slate-50 border-b border-slate-200 text-[11px] font-medium text-slate-500">
+                          <th className="py-1.5 px-2.5">Reading</th>
+                          <th className="py-1.5 px-2.5">Value</th>
+                          <th className="py-1.5 px-2.5">Point / Condition</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-100">
+                        {inspection.structuredMeasurements.map((m, idx) => (
+                          <tr key={`${m.label}_${idx}`}>
+                            <td className="py-1.5 px-2.5 font-medium text-slate-800">{m.label}</td>
+                            <td className="py-1.5 px-2.5 font-mono font-semibold text-slate-900 whitespace-nowrap">
+                              {m.value} {m.unit}
+                            </td>
+                            <td className="py-1.5 px-2.5 text-slate-600">
+                              {[m.point, m.condition].filter(Boolean).join(' · ') || '—'}
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
                 <p className="font-mono text-xs text-slate-800 bg-slate-50 border border-slate-200 rounded-lg p-3 mt-1">
                   {inspection.measurements || 'No measurements logged.'}
                 </p>
@@ -205,22 +231,34 @@ export function ServiceReportsView({ initialInspectionId }: ServiceReportsViewPr
             <section className="space-y-3 border-t border-slate-200 pt-6">
               <h3 className="text-sm font-bold text-slate-900">2. Photographic Evidence</h3>
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                {inspection.photos.map((photo) => (
-                  <figure
-                    key={photo.id}
-                    className="border border-slate-200 rounded-lg overflow-hidden"
-                  >
-                    <img
-                      src={photo.dataUrl}
-                      alt={photo.caption || 'Inspection evidence'}
-                      referrerPolicy="no-referrer"
-                      className="w-full aspect-[4/3] object-cover"
-                    />
-                    <figcaption className="p-2.5 text-xs text-slate-600 bg-slate-50 border-t border-slate-200">
-                      {photo.caption || 'Field photograph'}
-                    </figcaption>
-                  </figure>
-                ))}
+                {inspection.photos.map((photo) => {
+                  const imgSrc = photo.dataUrl || photo.downloadUrl || '';
+                  return (
+                    <figure
+                      key={photo.id}
+                      className="border border-slate-200 rounded-lg overflow-hidden"
+                    >
+                      {imgSrc ? (
+                        <img
+                          src={imgSrc}
+                          alt={photo.caption || 'Inspection evidence'}
+                          referrerPolicy="no-referrer"
+                          className="w-full aspect-[4/3] object-cover"
+                        />
+                      ) : (
+                        <div className="w-full aspect-[4/3] bg-slate-100 flex items-center justify-center text-xs text-slate-400">
+                          Photograph preview unavailable
+                        </div>
+                      )}
+                      <figcaption className="p-2.5 text-xs text-slate-600 bg-slate-50 border-t border-slate-200 flex items-center justify-between gap-2">
+                        <span>{photo.caption || 'Field photograph'}</span>
+                        <span className="font-mono text-[10px] text-slate-500 shrink-0">
+                          {formatShortTimestamp(photo.capturedAt)}
+                        </span>
+                      </figcaption>
+                    </figure>
+                  );
+                })}
               </div>
             </section>
           )}
@@ -259,7 +297,7 @@ export function ServiceReportsView({ initialInspectionId }: ServiceReportsViewPr
                     <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-slate-100">
                       <span className="font-semibold text-slate-900">{res.taskLabel}</span>
                       <div className="flex items-center gap-2 text-slate-500">
-                        <InferenceSourceLabel source={res.actualSource} />
+                        <InferenceSourceLabel source={res.actualSource} engine={res.engine} />
                         <span>·</span>
                         <span className="font-mono tabular-nums">
                           {formatShortTimestamp(res.timestamp)}
@@ -320,15 +358,25 @@ export function ServiceReportsView({ initialInspectionId }: ServiceReportsViewPr
               </p>
             </div>
             <div className="space-y-2">
-              <p className="font-semibold text-slate-900">Supervisor Review</p>
+              <p className="font-semibold text-slate-900">Supervisor Review &amp; Approval</p>
               <p className="text-slate-600 leading-relaxed">
                 Status: <strong>{inspection.status.replace('_', ' ')}</strong>
+                {inspection.approvedAt
+                  ? ` · Approved ${formatShortTimestamp(inspection.approvedAt)}`
+                  : ''}
                 {linkedWorkOrders[0]?.reviewedBy
                   ? ` · Reviewed by ${linkedWorkOrders[0].reviewedBy}`
-                  : ' · Awaiting final engineering supervisor review'}
+                  : inspection.approvedByUid
+                    ? ` · Approver UID: ${inspection.approvedByUid}`
+                    : ' · Awaiting final engineering supervisor review'}
               </p>
+              {inspection.reviewNote && (
+                <p className="text-slate-700 italic">“{inspection.reviewNote}”</p>
+              )}
               <p className="pt-3 font-medium text-slate-900 border-b border-slate-300 pb-1">
-                {linkedWorkOrders[0]?.reviewedBy || 'Supervisor Signature'}
+                {linkedWorkOrders[0]?.reviewedBy ||
+                  inspection.approvedByUid ||
+                  'Supervisor Signature'}
               </p>
             </div>
           </section>

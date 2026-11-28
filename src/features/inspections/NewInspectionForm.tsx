@@ -13,6 +13,7 @@ import {
   Trash2,
 } from 'lucide-react';
 import { useFieldOps } from '../../context/FieldOpsContext';
+import { validateStructuredMeasurements } from '../../services/sync/sync-engine';
 import type { EquipmentCategory, InspectionPhoto } from '../../types/fieldops';
 import { useOfflineInspectionDraft } from '../../hooks/useOfflineInspectionPersistence';
 
@@ -410,24 +411,34 @@ export function NewInspectionForm({
     }
 
     setValidationError(null);
+    const readingCapturedAt = new Date().toISOString();
+    const structuredMeasurements = [
+      { key: 'batteryVoltage', label: 'Battery Voltage', unit: 'V' },
+      { key: 'pvVoltage', label: 'PV Input Voltage', unit: 'V' },
+      { key: 'acVoltage', label: 'AC Output Voltage', unit: 'V' },
+      { key: 'batteryCurrent', label: 'Battery Current', unit: 'A' },
+      { key: 'ambientTemp', label: 'Ambient Temperature', unit: '°C' },
+      { key: 'acLoad', label: 'AC Load', unit: 'kW' },
+    ]
+      .filter((item) => structuredReadings[item.key]?.trim())
+      .map((item) => ({
+        label: item.label,
+        value: structuredReadings[item.key].trim(),
+        unit: item.unit,
+        point: measurementPoint.trim(),
+        condition: measurementCondition.trim(),
+        capturedAt: readingCapturedAt,
+      }));
+
+    const measurementValidation = validateStructuredMeasurements(structuredMeasurements);
+    if (!measurementValidation.valid) {
+      setValidationError(measurementValidation.errors[0]);
+      setStep(2);
+      return;
+    }
+
     setSaving(true);
     try {
-      const structuredMeasurements = [
-        { key: 'batteryVoltage', label: 'Battery Voltage', unit: 'V' },
-        { key: 'pvVoltage', label: 'PV Input Voltage', unit: 'V' },
-        { key: 'acVoltage', label: 'AC Output Voltage', unit: 'V' },
-        { key: 'batteryCurrent', label: 'Battery Current', unit: 'A' },
-        { key: 'ambientTemp', label: 'Ambient Temperature', unit: '°C' },
-        { key: 'acLoad', label: 'AC Load', unit: 'kW' },
-      ]
-        .filter((item) => structuredReadings[item.key]?.trim())
-        .map((item) => ({
-          label: item.label,
-          value: structuredReadings[item.key].trim(),
-          unit: item.unit,
-          point: measurementPoint.trim(),
-          condition: measurementCondition.trim(),
-        }));
 
       const contextSuffix = [measurementPoint.trim(), measurementCondition.trim()]
         .filter(Boolean)

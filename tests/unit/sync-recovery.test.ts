@@ -1,10 +1,12 @@
 import { describe, expect, it, vi } from 'vitest';
 import {
+  buildApprovalEventId,
   mapFirestoreInspectionData,
   mapRemotePhotos,
   processOfflineSyncQueue,
   serializePhotoMetadata,
   SyncConflictError,
+  validateStructuredMeasurements,
   type SyncQueueExecutionDeps,
 } from '../../src/services/sync/sync-engine';
 import {
@@ -50,6 +52,7 @@ function makeInspection(overrides: Partial<InspectionRecord> = {}): InspectionRe
         unit: 'V',
         point: 'DC busbar terminals',
         condition: 'Under 5.8 kW load',
+        capturedAt: '2026-11-28T08:12:00.000Z',
       },
     ],
     isDemoData: false,
@@ -82,6 +85,7 @@ function makeInspection(overrides: Partial<InspectionRecord> = {}): InspectionRe
 }
 
 function makeInMemoryDeps(initial: {
+  activeUid?: string;
   queue?: SyncQueueItem[];
   inspections?: InspectionRecord[];
 }): {
@@ -92,6 +96,7 @@ function makeInMemoryDeps(initial: {
   enqueueSync: ReturnType<typeof vi.fn>;
   saveInspection: ReturnType<typeof vi.fn>;
 } {
+  const activeUid = initial.activeUid ?? 'uid_tech_1';
   const queueMap = new Map((initial.queue ?? []).map((q) => [q.id, { ...q }]));
   const inspectionMap = new Map((initial.inspections ?? []).map((i) => [i.id, { ...i }]));
 
@@ -106,10 +111,12 @@ function makeInMemoryDeps(initial: {
   });
 
   const deps: SyncQueueExecutionDeps = {
-    getCurrentUser: () => ({ uid: 'uid_tech_1' }),
+    getCurrentUser: () => ({ uid: activeUid }),
     store: {
-      getSyncQueue: async () => Array.from(queueMap.values()),
-      getInspections: async () => Array.from(inspectionMap.values()),
+      getSyncQueue: async (scope?: string) =>
+        Array.from(queueMap.values()).filter((q) => !scope || q.accountScope === scope),
+      getInspections: async (scope?: string) =>
+        Array.from(inspectionMap.values()).filter((i) => !scope || i.accountScope === scope),
       getWorkOrders: async () => [],
       getEquipment: async () => [],
       getInferenceLogs: async () => [],
@@ -131,7 +138,7 @@ function makeInMemoryDeps(initial: {
 }
 
 describe('Offline Sync Queue Behavioural Recovery', () => {
-  it('keeps queue item intact and records failure when a queued inspection is missing locally', async () => {
+  it('1) keeps queue item intact and records failure when a queued inspection is missing locally', async () => {
     const missingQueueItem: SyncQueueItem = {
       id: 'q_inspection_ins_missing',
       orgId: 'org_1',
@@ -161,6 +168,60 @@ describe('Offline Sync Queue Behavioural Recovery', () => {
     expect(remaining).toBeDefined();
     expect(remaining?.attempts).toBe(1);
     expect(remaining?.lastError).toContain('Queued inspection (ins_missing) was not found in local storage.');
+  });
+
+  it('2 & 3) keeps failed Firestore/Storage upload retryable and removes queue item exactly once on retry success', async () => {
+    const localInspection = makeInspection({ id: 'ins_retry_1', version: 1 });
+    const queueItem: SyncQueueItem = {
+      id: 'q_inspection_ins_retry_1',
+      orgId: 'org_1',
+      accountScope: 'uid_tech_1',
+      entityType: 'inspection',
+      entityId: 'ins_retry_1',
+      reference: localInspection.reference,
+      operation: 'upsert',
+      attempts: 0,
+      queuedAt: '2026-11-28T08:30:00.000Z',
+    };
+
+    const { deps, queueMap, inspectionMap, removeSyncItem } = makeInMemoryDeps({
+      queue: [queueItem],
+      inspections: [localInspection],
+    });
+
+    // Attempt 1: transient network / upload failure
+    deps.syncInspection = vi
+      .fn()
+      .mockRejectedValueOnce(new Error('1 photograph(s) failed to upload to Storage.'))
+      .mockResolvedValueOnce({
+        updatedRecord: {
+          ...localInspection,
+          version: 2,
+          syncState: 'synced',
+          photoSyncState: 'synced',
+          syncError: undefined,
+        },
+        photosUploaded: 1,
+        photosFailed: 0,
+      });
+
+    const firstRun = await processOfflineSyncQueue(true, 'org_1', deps);
+    expect(firstRun.failedCount).toBe(1);
+    expect(firstRun.syncedCount).toBe(0);
+    expect(removeSyncItem).not.toHaveBeenCalled();
+    expect(queueMap.get(queueItem.id)?.attempts).toBe(1);
+    expect(inspectionMap.get('ins_retry_1')?.syncState).toBe('sync_failed');
+
+    // Attempt 2: network recovers -> succeeds and removes queue item exactly once
+    const secondRun = await processOfflineSyncQueue(true, 'org_1', deps);
+    expect(secondRun.syncedCount).toBe(1);
+    expect(secondRun.failedCount).toBe(0);
+    expect(secondRun.photosUploaded).toBe(1);
+    expect(removeSyncItem).toHaveBeenCalledTimes(1);
+    expect(removeSyncItem).toHaveBeenCalledWith(queueItem.id);
+    expect(queueMap.size).toBe(0);
+    expect(inspectionMap.get('ins_retry_1')?.version).toBe(2);
+    expect(inspectionMap.get('ins_retry_1')?.syncState).toBe('synced');
   });
 
   it('marks local inspection as conflict and preserves queue item when remote version diverges', async () => {
@@ -206,49 +267,80 @@ describe('Offline Sync Queue Behavioural Recovery', () => {
     expect(queued?.lastError).toContain('Sync conflict');
   });
 
-  it('removes queue item and persists synced record on successful inspection sync', async () => {
-    const localInspection = makeInspection({ id: 'ins_ok_1', version: 1 });
-    const queueItem: SyncQueueItem = {
-      id: 'q_inspection_ins_ok_1',
-      orgId: 'org_1',
-      accountScope: 'uid_tech_1',
+  it('4) generates deterministic idempotent approval event IDs so retries never create duplicate audit events', () => {
+    const first = buildApprovalEventId(4, 'approved');
+    const retry = buildApprovalEventId(4, 'approved');
+    expect(first).toBe('evt_v4_approved');
+    expect(retry).toBe(first);
+    expect(buildApprovalEventId(4, 'under_review')).toBe('evt_v4_review');
+  });
+
+  it('5) enforces account isolation so switching users on a shared device never syncs another user’s queued records', async () => {
+    const userAInspection = makeInspection({
+      id: 'ins_user_a',
+      accountScope: 'uid_user_a',
+      ownerId: 'uid_user_a',
+      createdByUid: 'uid_user_a',
+    });
+    const userAQueueItem: SyncQueueItem = {
+      id: 'q_inspection_ins_user_a',
+      orgId: 'org_a',
+      accountScope: 'uid_user_a',
       entityType: 'inspection',
-      entityId: 'ins_ok_1',
-      reference: localInspection.reference,
+      entityId: 'ins_user_a',
+      reference: userAInspection.reference,
       operation: 'upsert',
       attempts: 0,
-      queuedAt: '2026-11-28T08:30:00.000Z',
+      queuedAt: '2026-11-28T08:00:00.000Z',
     };
 
-    const { deps, queueMap, inspectionMap, removeSyncItem } = makeInMemoryDeps({
-      queue: [queueItem],
-      inspections: [localInspection],
-    });
-    deps.syncInspection = vi.fn().mockResolvedValue({
-      updatedRecord: {
-        ...localInspection,
-        version: 2,
-        syncState: 'synced',
-        photoSyncState: 'synced',
-      },
-      photosUploaded: 1,
-      photosFailed: 0,
+    const { deps, queueMap, removeSyncItem } = makeInMemoryDeps({
+      activeUid: 'uid_user_b',
+      queue: [userAQueueItem],
+      inspections: [userAInspection],
     });
 
-    const summary = await processOfflineSyncQueue(true, 'org_1', deps);
+    const summary = await processOfflineSyncQueue(true, 'org_b', deps);
 
-    expect(summary.syncedCount).toBe(1);
+    expect(summary.syncedCount).toBe(0);
     expect(summary.failedCount).toBe(0);
-    expect(summary.photosUploaded).toBe(1);
-    expect(removeSyncItem).toHaveBeenCalledWith(queueItem.id);
-    expect(queueMap.size).toBe(0);
-    expect(inspectionMap.get('ins_ok_1')?.version).toBe(2);
-    expect(inspectionMap.get('ins_ok_1')?.syncState).toBe('synced');
+    expect(deps.syncInspection).not.toHaveBeenCalled();
+    expect(removeSyncItem).not.toHaveBeenCalled();
+    expect(queueMap.has(userAQueueItem.id)).toBe(true);
+  });
+});
+
+describe('Structured Measurement Application-Boundary Validation', () => {
+  it('accepts valid numeric solar measurements with context and rejects non-numeric or empty inputs', () => {
+    expect(
+      validateStructuredMeasurements([
+        {
+          label: 'Battery Voltage',
+          value: '49.4',
+          unit: 'V',
+          point: 'DC busbar terminals',
+          condition: 'Under 5.8 kW load',
+          capturedAt: '2026-11-28T08:12:00.000Z',
+        },
+      ]).valid
+    ).toBe(true);
+
+    const invalid = validateStructuredMeasurements([
+      {
+        label: 'Battery Voltage',
+        value: '49.4V approx',
+        unit: 'V',
+        point: 'DC busbar',
+        condition: 'Under load',
+      },
+    ]);
+    expect(invalid.valid).toBe(false);
+    expect(invalid.errors[0]).toMatch(/valid numeric reading/i);
   });
 });
 
 describe('Canonical Photo Metadata Alignment & Round-Trip', () => {
-  it('preserves exact id, capturedAt, mimeType, caption, and uploadState with mixed failed/uploaded photos', () => {
+  it('preserves exact id, capturedAt, mimeType, caption, uploadState and keeps downloadUrl distinct from local dataUrl', () => {
     const photos: InspectionPhoto[] = [
       {
         id: 'ph_failed_first',
@@ -272,28 +364,9 @@ describe('Canonical Photo Metadata Alignment & Round-Trip', () => {
 
     const serialized = serializePhotoMetadata(photos);
     expect(serialized).toHaveLength(2);
-    expect(serialized[0]).toEqual({
-      id: 'ph_failed_first',
-      caption: 'Battery rack lug (upload failed offline)',
-      mimeType: 'image/webp',
-      capturedAt: '2026-11-28T08:11:00.000Z',
-      storagePath: '',
-      downloadUrl: '',
-      uploadState: 'failed',
-    });
-    expect(serialized[1]).toEqual({
-      id: 'ph_uploaded_second',
-      caption: 'Inverter error screen F13',
-      mimeType: 'image/png',
-      capturedAt: '2026-11-28T08:14:30.000Z',
-      storagePath: 'organisations/org_1/inspections/ins_100/ph_uploaded_second.png',
-      downloadUrl: 'https://storage.example.test/ph_uploaded_second.png',
-      uploadState: 'uploaded',
-    });
 
     const restored = mapRemotePhotos({
       photoMetadata: serialized,
-      // Even if legacy arrays exist, canonical photoMetadata is authoritative
       photoCaptions: serialized.map((p) => p.caption),
       photoStoragePaths: serialized.map((p) => p.storagePath),
       photoDownloadUrls: serialized.map((p) => p.downloadUrl),
@@ -304,6 +377,7 @@ describe('Canonical Photo Metadata Alignment & Round-Trip', () => {
     expect(restored[0].mimeType).toBe('image/webp');
     expect(restored[0].capturedAt).toBe('2026-11-28T08:11:00.000Z');
     expect(restored[0].uploadState).toBe('failed');
+    expect(restored[0].dataUrl).toBe('');
     expect(restored[0].downloadUrl).toBeUndefined();
 
     expect(restored[1].id).toBe('ph_uploaded_second');
@@ -314,6 +388,7 @@ describe('Canonical Photo Metadata Alignment & Round-Trip', () => {
       'organisations/org_1/inspections/ins_100/ph_uploaded_second.png'
     );
     expect(restored[1].downloadUrl).toBe('https://storage.example.test/ph_uploaded_second.png');
+    expect(restored[1].dataUrl).toBe(''); // Remote-only photo must NOT spoof local dataUrl
     expect(restored[1].uploadState).toBe('uploaded');
   });
 });

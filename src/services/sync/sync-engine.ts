@@ -68,20 +68,78 @@ export function assertVersionMatch(
   }
 }
 
+export function validateStructuredMeasurements(
+  items: InspectionRecord['structuredMeasurements']
+): { valid: boolean; errors: string[] } {
+  const errors: string[] = [];
+  if (!Array.isArray(items)) return { valid: true, errors };
+  if (items.length > 20) {
+    errors.push('At most 20 structured electrical measurements may be recorded per inspection.');
+  }
+  const numericPattern = /^-?\d+(?:\.\d+)?$/;
+  items.slice(0, 20).forEach((item, idx) => {
+    const label = (item?.label || '').trim();
+    const value = (item?.value || '').trim();
+    const unit = (item?.unit || '').trim();
+    const point = (item?.point || '').trim();
+    const condition = (item?.condition || '').trim();
+    if (!label || label.length > 80) {
+      errors.push(`Measurement #${idx + 1} requires a label between 1 and 80 characters.`);
+    }
+    if (!value || value.length > 40) {
+      errors.push(`Measurement "${label || `#${idx + 1}`}" requires a value between 1 and 40 characters.`);
+    } else if (!numericPattern.test(value)) {
+      errors.push(`Measurement "${label || `#${idx + 1}`}" must be a valid numeric reading (got "${value}").`);
+    }
+    if (unit.length > 24) {
+      errors.push(`Measurement "${label || `#${idx + 1}`}" unit exceeds 24 characters.`);
+    }
+    if (point.length > 80) {
+      errors.push(`Measurement "${label || `#${idx + 1}`}" measurement point exceeds 80 characters.`);
+    }
+    if (condition.length > 80) {
+      errors.push(`Measurement "${label || `#${idx + 1}`}" operating condition exceeds 80 characters.`);
+    }
+  });
+  return { valid: errors.length === 0, errors };
+}
+
 export function sanitizeStructuredMeasurements(
   items: InspectionRecord['structuredMeasurements']
-): Array<{ label: string; value: string; unit: string; point: string; condition: string }> {
+): Array<{
+  label: string;
+  value: string;
+  unit: string;
+  point: string;
+  condition: string;
+  capturedAt?: string;
+}> {
   if (!Array.isArray(items)) return [];
   return items
     .filter((item) => item && typeof item.label === 'string' && typeof item.value === 'string')
     .slice(0, 20)
-    .map((item) => ({
-      label: clampString(item.label, 80),
-      value: clampString(item.value, 40),
-      unit: clampString(item.unit || '', 24),
-      point: clampString(item.point || '', 80),
-      condition: clampString(item.condition || '', 80),
-    }));
+    .map((item) => {
+      const capturedAt =
+        typeof item.capturedAt === 'string' && item.capturedAt.trim().length > 0
+          ? clampString(item.capturedAt, 64)
+          : undefined;
+      return {
+        label: clampString(item.label, 80),
+        value: clampString(item.value, 40),
+        unit: clampString(item.unit || '', 24),
+        point: clampString(item.point || '', 80),
+        condition: clampString(item.condition || '', 80),
+        ...(capturedAt ? { capturedAt } : {}),
+      };
+    });
+}
+
+export function buildApprovalEventId(
+  version: number,
+  decision: 'approved' | 'under_review'
+): string {
+  const safeVer = Math.max(1, Math.floor(version || 1));
+  return `evt_v${safeVer}_${decision === 'approved' ? 'approved' : 'review'}`;
 }
 
 const VALID_PHOTO_MIMES = new Set(['image/jpeg', 'image/png', 'image/webp']);
@@ -164,7 +222,8 @@ export function mapRemotePhotos(data: Record<string, unknown>): InspectionPhoto[
 
         return {
           id: sanitizePhotoId(item.id, idx),
-          dataUrl: downloadUrl,
+          // Keep dataUrl empty for remote-only photos so UI can distinguish local-device copies from cloud URLs
+          dataUrl: '',
           downloadUrl: downloadUrl || undefined,
           storagePath: storagePath || undefined,
           mimeType,
@@ -201,7 +260,7 @@ export function mapRemotePhotos(data: Record<string, unknown>): InspectionPhoto[
     if (!url && !path && !caption) continue;
     photos.push({
       id: `ph_legacy_${idx}`,
-      dataUrl: url,
+      dataUrl: '',
       downloadUrl: url || undefined,
       storagePath: path || undefined,
       mimeType: 'image/jpeg',
@@ -475,13 +534,14 @@ async function syncInspectionToFirestore(
         updatedAt: serverTimestamp(),
       });
       if (isNewlyApproved || (record.status === 'under_review' && existingData.status !== 'under_review')) {
-        const eventId = `evt-${nextVersion}-${Date.now().toString(36)}`;
+        const decision = isNewlyApproved ? 'approved' : 'under_review';
+        const eventId = buildApprovalEventId(nextVersion, decision);
         const eventRef = doc(db, 'organisations', orgId, 'inspections', record.id, 'approvalEvents', eventId);
         tx.set(eventRef, {
           id: eventId,
           inspectionId: record.id,
           orgId,
-          decision: isNewlyApproved ? 'approved' : 'under_review',
+          decision,
           actorUid: uid,
           note: clampString(record.reviewNote || '', 1000),
           createdAt: serverTimestamp(),
@@ -1007,7 +1067,7 @@ export async function pullRemoteRecordsForOrganisation(
               const localMatch = localPhotoById.get(rp.id);
               return {
                 ...rp,
-                dataUrl: rp.downloadUrl || rp.dataUrl || localMatch?.dataUrl || '',
+                dataUrl: localMatch?.dataUrl || '',
               };
             })
           : existing?.photos ?? [];

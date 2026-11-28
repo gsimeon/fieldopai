@@ -12,6 +12,7 @@ import {
   WifiOff,
 } from 'lucide-react';
 import type {
+  InferenceEngine,
   InspectionStatus,
   PhotoSyncSummaryState,
   SyncState,
@@ -85,10 +86,10 @@ export function PhotoSyncStateLabel({
     Exclude<PhotoSyncSummaryState, 'none'>,
     { label: string; color: string; Icon: typeof Camera }
   > = {
-    synced: { label: 'Evidence synchronised', color: 'text-emerald-700', Icon: Camera },
-    metadata_pending: { label: 'Evidence uploaded · metadata pending', color: 'text-amber-700', Icon: UploadCloud },
-    pending: { label: 'Evidence saved on device', color: 'text-amber-700', Icon: UploadCloud },
-    failed: { label: 'Evidence upload failed', color: 'text-red-700', Icon: AlertCircle },
+    synced: { label: 'Uploaded successfully', color: 'text-emerald-700', Icon: Camera },
+    metadata_pending: { label: 'Uploaded · metadata pending', color: 'text-amber-700', Icon: UploadCloud },
+    pending: { label: 'Saved on this device', color: 'text-amber-700', Icon: UploadCloud },
+    failed: { label: 'Upload failed', color: 'text-red-700', Icon: AlertCircle },
   };
   const { label, color, Icon } = config[state];
   return (
@@ -99,23 +100,40 @@ export function PhotoSyncStateLabel({
   );
 }
 
-export function InferenceSourceLabel({ source }: { source: VerifiedInferenceSource }) {
+export function InferenceSourceLabel({
+  source,
+  engine,
+}: {
+  source: VerifiedInferenceSource;
+  engine?: InferenceEngine;
+}) {
   if (source === 'NONE') {
     return <span className="text-xs text-slate-400 font-mono">Not analysed</span>;
   }
   if (source === 'ON_DEVICE' || source === 'FORCED_ON_DEVICE') {
+    const base = source === 'FORCED_ON_DEVICE' ? 'ON-DEVICE (STRICT)' : 'ON-DEVICE';
+    const suffix = engine === 'CHROME_PROMPT_API' ? ' · CHROME FALLBACK' : '';
     return (
       <span className="inline-flex items-center gap-1.5 text-xs font-mono font-medium text-[#0F766E] whitespace-nowrap">
         <Cpu className="w-3.5 h-3.5 shrink-0" />
-        {source === 'FORCED_ON_DEVICE' ? 'ON-DEVICE (STRICT)' : 'ON-DEVICE'}
+        {base}
+        {suffix}
       </span>
     );
   }
   if (source === 'IN_CLOUD' || source === 'FORCED_IN_CLOUD') {
+    const base = source === 'FORCED_IN_CLOUD' ? 'CLOUD (STRICT)' : 'CLOUD';
+    const suffix =
+      engine === 'SERVER_GEMINI_API'
+        ? ' · SERVER FALLBACK'
+        : engine === 'FIREBASE_AI_LOGIC'
+          ? ' · FIREBASE AI'
+          : '';
     return (
       <span className="inline-flex items-center gap-1.5 text-xs font-mono font-medium text-[#2563EB] whitespace-nowrap">
         <Cloud className="w-3.5 h-3.5 shrink-0" />
-        {source === 'FORCED_IN_CLOUD' ? 'CLOUD (STRICT)' : 'CLOUD'}
+        {base}
+        {suffix}
       </span>
     );
   }

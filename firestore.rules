@@ -106,12 +106,13 @@ service cloud.firestore {
     function isValidStructuredMeasurement(m) {
       return m is map
         && m.keys().hasAll(['label', 'value', 'unit', 'point', 'condition'])
-        && m.keys().hasOnly(['label', 'value', 'unit', 'point', 'condition'])
+        && m.keys().hasOnly(['label', 'value', 'unit', 'point', 'condition', 'capturedAt'])
         && m.label is string && m.label.size() >= 1 && m.label.size() <= 80
         && m.value is string && m.value.size() >= 1 && m.value.size() <= 40
         && m.unit is string && m.unit.size() <= 24
         && m.point is string && m.point.size() <= 80
-        && m.condition is string && m.condition.size() <= 80;
+        && m.condition is string && m.condition.size() <= 80
+        && (!('capturedAt' in m) || (m.capturedAt is string && m.capturedAt.size() <= 64));
     }
 
     function areValidStructuredMeasurements(items) {

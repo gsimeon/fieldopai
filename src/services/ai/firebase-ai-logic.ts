@@ -161,7 +161,7 @@ function buildFirebaseTaskPrompt(
 
 async function photoToFirebasePart(photo: InspectionPhoto): Promise<Part | null> {
   try {
-    if (photo.dataUrl.startsWith('data:')) {
+    if (photo.dataUrl && photo.dataUrl.startsWith('data:')) {
       const match = photo.dataUrl.match(/^data:(image\/[a-zA-Z0-9+.-]+);base64,(.+)$/);
       if (!match) return null;
       return {
@@ -172,7 +172,9 @@ async function photoToFirebasePart(photo: InspectionPhoto): Promise<Part | null>
         },
       };
     }
-    const res = await fetch(photo.dataUrl);
+    const sourceUrl = photo.dataUrl || photo.downloadUrl;
+    if (!sourceUrl) return null;
+    const res = await fetch(sourceUrl);
     if (!res.ok) return null;
     const blob = await res.blob();
     const mimeType = blob.type || photo.mimeType || 'image/jpeg';

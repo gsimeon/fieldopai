@@ -44,6 +44,9 @@ export async function uploadInspectionPhotosToStorage(
     const storageRef = ref(storage, storagePath);
 
     try {
+      if (!photo.dataUrl) {
+        throw new Error('Original local image data is unavailable on this device');
+      }
       if (photo.dataUrl.startsWith('data:')) {
         await uploadString(storageRef, photo.dataUrl, 'data_url', {
           contentType: photo.mimeType || 'image/jpeg',

@@ -213,7 +213,7 @@ export function applyRemoteSnapshotToLocal(
     const matchingLocal = localPhotoById.get(remotePhoto.id);
     return {
       ...remotePhoto,
-      dataUrl: remotePhoto.downloadUrl || remotePhoto.dataUrl || matchingLocal?.dataUrl || '',
+      dataUrl: matchingLocal?.dataUrl || '',
     };
   });
 

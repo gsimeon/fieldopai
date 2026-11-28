@@ -87,7 +87,7 @@
         "errorCodes": { "type": "string", "maxLength": 200 },
         "observedSymptoms": { "type": "string", "maxLength": 2000 },
         "measurements": { "type": "string", "maxLength": 1000 },
-        "structuredMeasurements": { "type": "array", "description": "Up to 20 structured electrical readings with label, value, unit, point, and condition." },
+        "structuredMeasurements": { "type": "array", "description": "Up to 20 structured electrical readings with label, value, unit, point, condition, and optional capturedAt timestamp." },
         "isDemoData": { "type": "boolean" },
         "actionsPerformed": { "type": "string", "maxLength": 2000 },
         "additionalNotes": { "type": "string", "maxLength": 2000 },

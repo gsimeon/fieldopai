@@ -480,42 +480,62 @@ export function InspectionDetailView({
                     Photographic Evidence ({conflictSummary.photoDiffs.length})
                   </div>
                   <div className="divide-y divide-slate-100 text-xs">
-                    {conflictSummary.photoDiffs.map((pDiff) => (
-                      <div key={pDiff.id} className="py-2 grid grid-cols-1 md:grid-cols-3 gap-2">
-                        <div className="font-mono text-[11px] text-slate-700">
-                          {pDiff.id}
-                          <span className="block text-[10px] text-slate-400">
-                            {pDiff.kind.replace('_', ' ')}
-                          </span>
+                    {conflictSummary.photoDiffs.map((pDiff) => {
+                      const localPreview = pDiff.local?.dataUrl || pDiff.local?.downloadUrl || '';
+                      const remotePreview = pDiff.remote?.dataUrl || pDiff.remote?.downloadUrl || '';
+                      return (
+                        <div key={pDiff.id} className="py-2 grid grid-cols-1 md:grid-cols-3 gap-2">
+                          <div className="font-mono text-[11px] text-slate-700">
+                            {pDiff.id}
+                            <span className="block text-[10px] text-slate-400">
+                              {pDiff.kind.replace('_', ' ')}
+                            </span>
+                          </div>
+                          <div className="bg-amber-50/70 border border-amber-200 rounded p-2 text-slate-800 space-y-1.5">
+                            {pDiff.local ? (
+                              <>
+                                {localPreview && (
+                                  <img
+                                    src={localPreview}
+                                    alt={pDiff.local.caption || 'Local photo'}
+                                    referrerPolicy="no-referrer"
+                                    className="w-full h-24 object-cover rounded border border-amber-200"
+                                  />
+                                )}
+                                <p className="font-medium">{pDiff.local.caption || 'Field photo'}</p>
+                                <p className="text-[10px] font-mono text-slate-500">
+                                  {pDiff.local.uploadState || 'local_only'} ·{' '}
+                                  {formatShortTimestamp(pDiff.local.capturedAt)}
+                                </p>
+                              </>
+                            ) : (
+                              'Not present locally'
+                            )}
+                          </div>
+                          <div className="bg-blue-50/70 border border-blue-200 rounded p-2 text-slate-800 space-y-1.5">
+                            {pDiff.remote ? (
+                              <>
+                                {remotePreview && (
+                                  <img
+                                    src={remotePreview}
+                                    alt={pDiff.remote.caption || 'Remote photo'}
+                                    referrerPolicy="no-referrer"
+                                    className="w-full h-24 object-cover rounded border border-blue-200"
+                                  />
+                                )}
+                                <p className="font-medium">{pDiff.remote.caption || 'Field photo'}</p>
+                                <p className="text-[10px] font-mono text-slate-500">
+                                  {pDiff.remote.uploadState || 'uploaded'} ·{' '}
+                                  {formatShortTimestamp(pDiff.remote.capturedAt)}
+                                </p>
+                              </>
+                            ) : (
+                              'Not present remotely'
+                            )}
+                          </div>
                         </div>
-                        <div className="bg-amber-50/70 border border-amber-200 rounded p-2 text-slate-800">
-                          {pDiff.local ? (
-                            <>
-                              <p className="font-medium">{pDiff.local.caption || 'Field photo'}</p>
-                              <p className="text-[10px] font-mono text-slate-500 mt-0.5">
-                                {pDiff.local.uploadState || 'local_only'} ·{' '}
-                                {formatShortTimestamp(pDiff.local.capturedAt)}
-                              </p>
-                            </>
-                          ) : (
-                            'Not present locally'
-                          )}
-                        </div>
-                        <div className="bg-blue-50/70 border border-blue-200 rounded p-2 text-slate-800">
-                          {pDiff.remote ? (
-                            <>
-                              <p className="font-medium">{pDiff.remote.caption || 'Field photo'}</p>
-                              <p className="text-[10px] font-mono text-slate-500 mt-0.5">
-                                {pDiff.remote.uploadState || 'uploaded'} ·{' '}
-                                {formatShortTimestamp(pDiff.remote.capturedAt)}
-                              </p>
-                            </>
-                          ) : (
-                            'Not present remotely'
-                          )}
-                        </div>
-                      </div>
-                    ))}
+                      );
+                    })}
                   </div>
                 </div>
               )}
@@ -527,6 +547,20 @@ export function InspectionDetailView({
                   that no longer match the remote AI summary.
                 </div>
               )}
+
+              <div className="bg-slate-50 border border-slate-200 rounded-lg p-3 text-xs text-slate-700 space-y-1">
+                <p className="font-semibold text-slate-900">What happens next:</p>
+                <p>
+                  <strong>Accept Remote Version</strong> replaces this device&apos;s record,
+                  measurements, and photo metadata with Remote v{remoteSnapshot.version}, marks it
+                  synchronised, and clears the pending retry item.
+                </p>
+                <p>
+                  <strong>Keep Local &amp; Re-Queue Sync</strong> keeps your local observations,
+                  measurements, and photographs, rebases them onto v{remoteSnapshot.version}, and
+                  queues a fresh sync to publish v{remoteSnapshot.version + 1}.
+                </p>
+              </div>
 
               <div className="flex flex-wrap items-center justify-end gap-2 pt-2 border-t border-slate-100">
                 <button
@@ -626,7 +660,7 @@ export function InspectionDetailView({
               <div>
                 <h3 className="text-xs font-semibold text-slate-500">Measurements</h3>
                 {inspection.structuredMeasurements && inspection.structuredMeasurements.length > 0 && (
-                  <div className="mt-1.5 mb-2 border border-slate-200 rounded-lg overflow-hidden">
+                  <div className="mt-1.5 mb-2 border border-slate-200 rounded-lg overflow-x-auto">
                     <table className="w-full text-left border-collapse text-xs">
                       <thead>
                         <tr className="bg-slate-50 border-b border-slate-200 text-[11px] font-medium text-slate-500">
@@ -634,6 +668,7 @@ export function InspectionDetailView({
                           <th className="py-2 px-3">Value</th>
                           <th className="py-2 px-3">Point</th>
                           <th className="py-2 px-3">Condition</th>
+                          <th className="py-2 px-3">Captured</th>
                         </tr>
                       </thead>
                       <tbody className="divide-y divide-slate-100">
@@ -645,6 +680,9 @@ export function InspectionDetailView({
                             </td>
                             <td className="py-2 px-3 text-slate-600">{m.point || '—'}</td>
                             <td className="py-2 px-3 text-slate-600">{m.condition || '—'}</td>
+                            <td className="py-2 px-3 font-mono text-[11px] text-slate-500 whitespace-nowrap">
+                              {m.capturedAt ? formatShortTimestamp(m.capturedAt) : '—'}
+                            </td>
                           </tr>
                         ))}
                       </tbody>
@@ -701,60 +739,66 @@ export function InspectionDetailView({
               <p className="text-xs text-slate-500">No photographs attached to this inspection.</p>
             ) : (
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                {inspection.photos.map((photo) => (
-                  <figure
-                    key={photo.id}
-                    className="border border-slate-200 rounded-lg overflow-hidden bg-slate-50"
-                  >
-                    <div className="aspect-[4/3] bg-slate-100">
-                      {photo.dataUrl ? (
-                        <img
-                          src={photo.dataUrl}
-                          alt={photo.caption || 'Inspection evidence'}
-                          referrerPolicy="no-referrer"
-                          className="w-full h-full object-cover"
-                        />
-                      ) : (
-                        <div className="w-full h-full flex items-center justify-center text-xs text-slate-400 px-3 text-center">
-                          Preview unavailable offline
-                        </div>
-                      )}
-                    </div>
-                    <figcaption className="p-2.5 text-xs text-slate-600 bg-white border-t border-slate-200 space-y-1">
-                      <div className="flex items-center justify-between gap-2">
-                        <span className="truncate font-medium text-slate-800">
-                          {photo.caption || 'Field photograph'}
-                        </span>
-                        <span
-                          className={`font-mono text-[10px] shrink-0 ${
-                            photo.uploadState === 'uploaded'
-                              ? 'text-emerald-700'
+                {inspection.photos.map((photo) => {
+                  const imgSrc = photo.dataUrl || photo.downloadUrl || '';
+                  const hasLocalCopy = Boolean(photo.dataUrl);
+                  return (
+                    <figure
+                      key={photo.id}
+                      className="border border-slate-200 rounded-lg overflow-hidden bg-slate-50"
+                    >
+                      <div className="aspect-[4/3] bg-slate-100">
+                        {imgSrc ? (
+                          <img
+                            src={imgSrc}
+                            alt={photo.caption || 'Inspection evidence'}
+                            referrerPolicy="no-referrer"
+                            className="w-full h-full object-cover"
+                          />
+                        ) : (
+                          <div className="w-full h-full flex items-center justify-center text-xs text-slate-400 px-3 text-center">
+                            Preview unavailable offline
+                          </div>
+                        )}
+                      </div>
+                      <figcaption className="p-2.5 text-xs text-slate-600 bg-white border-t border-slate-200 space-y-1">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="truncate font-medium text-slate-800">
+                            {photo.caption || 'Field photograph'}
+                          </span>
+                          <span
+                            className={`font-mono text-[10px] shrink-0 ${
+                              photo.uploadState === 'uploaded'
+                                ? 'text-emerald-700 font-semibold'
+                                : photo.uploadState === 'failed'
+                                  ? 'text-red-700 font-semibold'
+                                  : 'text-amber-700 font-medium'
+                            }`}
+                          >
+                            {photo.uploadState === 'uploaded'
+                              ? 'Uploaded successfully'
                               : photo.uploadState === 'failed'
-                                ? 'text-red-700 font-semibold'
-                                : 'text-amber-700'
-                          }`}
-                        >
-                          {photo.uploadState === 'uploaded'
-                            ? 'Storage Synced'
-                            : photo.uploadState === 'failed'
-                              ? 'Upload Failed'
-                              : photo.uploadState === 'uploading'
-                                ? 'Uploading...'
-                                : 'Local Only'}
-                        </span>
-                      </div>
-                      <div className="flex items-center justify-between gap-2 text-[10px] font-mono text-slate-400">
-                        <span>{formatShortTimestamp(photo.capturedAt)}</span>
-                        <span>{photo.mimeType || 'image/jpeg'}</span>
-                      </div>
-                      {photo.uploadError && (
-                        <p className="text-[11px] text-red-700 leading-snug pt-0.5">
-                          {photo.uploadError}
-                        </p>
-                      )}
-                    </figcaption>
-                  </figure>
-                ))}
+                                ? 'Upload failed'
+                                : photo.uploadState === 'uploading'
+                                  ? 'Uploading...'
+                                  : 'Saved on this device'}
+                          </span>
+                        </div>
+                        <div className="flex items-center justify-between gap-2 text-[10px] font-mono text-slate-500">
+                          <span>{formatShortTimestamp(photo.capturedAt)}</span>
+                          <span>
+                            {hasLocalCopy ? 'Original saved locally' : 'Cloud Storage copy'}
+                          </span>
+                        </div>
+                        {photo.uploadError && (
+                          <p className="text-[11px] text-red-700 leading-snug pt-0.5">
+                            {photo.uploadError}
+                          </p>
+                        )}
+                      </figcaption>
+                    </figure>
+                  );
+                })}
               </div>
             )}
           </section>
@@ -907,23 +951,19 @@ export function InspectionDetailView({
                       <div>
                         <h3 className="text-sm font-semibold text-slate-900">{res.taskLabel}</h3>
                         <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-slate-500 mt-1">
-                          <InferenceSourceLabel source={res.actualSource} />
+                          <InferenceSourceLabel source={res.actualSource} engine={res.engine} />
                           <span>·</span>
                           <span className="font-mono tabular-nums">{res.durationMs} ms</span>
                           <span>·</span>
                           <span className="tabular-nums">{formatShortTimestamp(res.timestamp)}</span>
                           <span>·</span>
                           <span>{res.modelLabel}</span>
-                          <span>·</span>
-                          <span className="font-mono text-[11px] text-slate-400">
-                            {res.engine || 'FIREBASE_AI_LOGIC'}
-                          </span>
                         </div>
                       </div>
                       <PriorityLabel priority={res.output.priorityAssessment} />
                     </div>
 
-                    {/* 1. SAFETY WARNING (Unmistakable non-diagnostic boundary & LOTO rules) */}
+                    {/* SAFETY WARNING (Unmistakable non-diagnostic boundary & LOTO rules) */}
                     <div className="bg-red-50/80 border border-red-200 rounded-lg p-3.5 space-y-2 text-xs text-red-950">
                       <div className="flex items-start gap-2">
                         <ShieldAlert className="w-4 h-4 text-red-700 shrink-0 mt-0.5" />
@@ -945,10 +985,10 @@ export function InspectionDetailView({
                       </ul>
                     </div>
 
-                    {/* 2. OBSERVED (Technician Record Snapshot) */}
+                    {/* 1. TECHNICIAN OBSERVATION */}
                     <div className="bg-slate-50 border border-slate-200 rounded-lg p-3.5 space-y-1">
-                      <h4 className="text-[11px] font-semibold uppercase tracking-wide text-slate-600">
-                        Observed (Technician Record)
+                      <h4 className="text-[11px] font-semibold uppercase tracking-wide text-slate-700">
+                        1. Technician Observation (Recorded Fact)
                       </h4>
                       <p className="text-xs text-slate-800 leading-relaxed">
                         {inspection.problemDescription}
@@ -959,11 +999,11 @@ export function InspectionDetailView({
                       </p>
                     </div>
 
-                    {/* 3. POSSIBLE ISSUE (AI Hypothesis) */}
+                    {/* 2. AI HYPOTHESIS */}
                     <div className="space-y-3 border-l-2 border-[#2563EB] pl-3.5">
                       <div>
                         <h4 className="text-[11px] font-semibold uppercase tracking-wide text-[#2563EB]">
-                          Possible Issue (AI Hypothesis)
+                          2. AI Hypothesis (Unverified Suggestion)
                         </h4>
                         {isEditing ? (
                           <textarea
@@ -1000,6 +1040,46 @@ export function InspectionDetailView({
                           ))}
                         </ul>
                       </div>
+                    </div>
+
+                    {/* 3. VERIFIED OUTCOME */}
+                    <div
+                      className={`rounded-lg p-3.5 border text-xs space-y-1 ${
+                        inspection.status === 'approved' || res.savedToInspection
+                          ? 'bg-emerald-50/70 border-emerald-200 text-emerald-950'
+                          : 'bg-slate-50 border-dashed border-slate-300 text-slate-700'
+                      }`}
+                    >
+                      <h4
+                        className={`text-[11px] font-semibold uppercase tracking-wide ${
+                          inspection.status === 'approved' || res.savedToInspection
+                            ? 'text-emerald-800'
+                            : 'text-slate-600'
+                        }`}
+                      >
+                        3. Verified Outcome (Human Confirmation)
+                      </h4>
+                      {inspection.status === 'approved' ? (
+                        <p className="leading-relaxed">
+                          <strong>Supervisor Approved</strong>
+                          {inspection.approvedAt
+                            ? ` on ${formatShortTimestamp(inspection.approvedAt)}`
+                            : ''}
+                          {inspection.reviewNote ? ` — ${inspection.reviewNote}` : '.'}
+                        </p>
+                      ) : res.savedToInspection ? (
+                        <p className="leading-relaxed">
+                          Reviewed and attached by technician
+                          {res.technicianEdited ? ' (edited by technician)' : ''}. Awaiting final
+                          supervisor sign-off.
+                        </p>
+                      ) : (
+                        <p className="leading-relaxed text-slate-600">
+                          Not yet verified by technician or supervisor. Use{' '}
+                          <strong>Review &amp; Edit</strong> or <strong>Save to Report</strong>{' '}
+                          after confirming site measurements.
+                        </p>
+                      )}
                     </div>
 
                     {/* 4. MISSING EVIDENCE & 5. RECOMMENDED CHECK */}

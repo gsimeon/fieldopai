@@ -488,7 +488,7 @@ export function HybridControlCentreView() {
           <div className="bg-slate-50 border border-slate-200 rounded-xl p-5 space-y-3">
             <div className="flex flex-wrap items-center justify-between gap-2 pb-2.5 border-b border-slate-200">
               <div className="flex items-center gap-2 text-xs">
-                <InferenceSourceLabel source={pocResult.actualSource} />
+                <InferenceSourceLabel source={pocResult.actualSource} engine={pocResult.engine} />
                 <span className="text-slate-300">·</span>
                 <span className="font-mono tabular-nums text-slate-600">
                   {pocResult.durationMs} ms
@@ -581,7 +581,7 @@ export function HybridControlCentreView() {
                         {log.configuredMode}
                       </td>
                       <td className="py-3 px-4 whitespace-nowrap">
-                        <InferenceSourceLabel source={log.actualSource} />
+                        <InferenceSourceLabel source={log.actualSource} engine={log.engine} />
                         <div className="text-[10px] font-mono text-slate-400 mt-0.5">
                           {log.engine || 'FIREBASE_AI_LOGIC'}
                         </div>

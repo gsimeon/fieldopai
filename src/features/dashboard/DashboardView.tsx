@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import {
+  AlertTriangle,
   ArrowRight,
   Camera,
   Cloud,
@@ -51,9 +52,22 @@ export function DashboardView({
   const openWorkOrders = workOrders.filter(
     (w) => w.status !== 'Closed' && w.status !== 'Resolved'
   );
+  const assignedToMe = inspections.filter(
+    (i) =>
+      i.assignedTechnician.trim().toLowerCase() === user.displayName.trim().toLowerCase() ||
+      i.ownerId === user.uid
+  );
   const awaitingReview = inspections.filter(
     (i) => i.status === 'submitted' || i.status === 'under_review'
   );
+  const unsyncedInspections = inspections.filter((i) => i.syncState !== 'synced');
+  const failedOrConflictedInspections = inspections.filter(
+    (i) =>
+      i.syncState === 'sync_failed' ||
+      i.syncState === 'conflict' ||
+      i.photoSyncState === 'failed'
+  );
+  const failedQueueItems = syncQueue.filter((q) => Boolean(q.lastError));
 
   const localCallsCount = inferenceLogs.filter(
     (l) => l.actualSource === 'ON_DEVICE' || l.actualSource === 'FORCED_ON_DEVICE'
@@ -123,46 +137,20 @@ export function DashboardView({
         />
       )}
 
-      {/* 4-Column Operational Summary KPI Strip */}
+      {/* 4-Column Operational Summary KPI Strip — Answering Core Field Questions */}
       <section aria-label="Operational Summary" className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
         <div className="bg-white border border-slate-200 rounded-xl p-5">
-          <p className="text-xs font-medium text-slate-500">Total Inspections</p>
+          <p className="text-xs font-medium text-slate-500">Assigned to Me</p>
           <p className="text-3xl font-bold font-mono tabular-nums text-slate-900 mt-2">
-            {inspections.length}
+            {assignedToMe.length}
           </p>
           <p className="text-xs text-slate-500 mt-2">
-            Stored locally in IndexedDB · {inspections.filter((i) => i.syncState === 'synced').length} synced
+            {inspections.length} total inspection{inspections.length === 1 ? '' : 's'} · {openWorkOrders.length} open work order{openWorkOrders.length === 1 ? '' : 's'}
           </p>
         </div>
 
         <div className="bg-white border border-slate-200 rounded-xl p-5">
-          <p className="text-xs font-medium text-slate-500">Open Work Orders</p>
-          <p className="text-3xl font-bold font-mono tabular-nums text-slate-900 mt-2">
-            {openWorkOrders.length}
-          </p>
-          <p className="text-xs text-slate-500 mt-2">
-            {workOrders.filter((w) => w.priority === 'High' || w.priority === 'Critical').length} high or critical priority
-          </p>
-        </div>
-
-        <div className="bg-white border border-slate-200 rounded-xl p-5">
-          <p className="text-xs font-medium text-slate-500">Pending Sync</p>
-          <p
-            className={`text-3xl font-bold font-mono tabular-nums mt-2 ${
-              syncQueue.length > 0 ? 'text-amber-700' : 'text-emerald-700'
-            }`}
-          >
-            {syncQueue.length}
-          </p>
-          <p className="text-xs text-slate-500 mt-2">
-            {lastSyncedAt
-              ? `Last sync ${formatShortTimestamp(lastSyncedAt)}`
-              : 'Local records queued for Firestore'}
-          </p>
-        </div>
-
-        <div className="bg-white border border-slate-200 rounded-xl p-5">
-          <p className="text-xs font-medium text-slate-500">Awaiting Review</p>
+          <p className="text-xs font-medium text-slate-500">Awaiting Supervisor Review</p>
           <p className="text-3xl font-bold font-mono tabular-nums text-slate-900 mt-2">
             {awaitingReview.length}
           </p>
@@ -170,7 +158,128 @@ export function DashboardView({
             Submitted inspections pending supervisor sign-off
           </p>
         </div>
+
+        <div className="bg-white border border-slate-200 rounded-xl p-5">
+          <p className="text-xs font-medium text-slate-500">Not Synchronised</p>
+          <p
+            className={`text-3xl font-bold font-mono tabular-nums mt-2 ${
+              unsyncedInspections.length > 0 || syncQueue.length > 0 ? 'text-amber-700' : 'text-emerald-700'
+            }`}
+          >
+            {Math.max(unsyncedInspections.length, syncQueue.length)}
+          </p>
+          <p className="text-xs text-slate-500 mt-2">
+            {lastSyncedAt
+              ? `Last sync ${formatShortTimestamp(lastSyncedAt)}`
+              : 'Saved on this device · queued for Firestore'}
+          </p>
+        </div>
+
+        <div className="bg-white border border-slate-200 rounded-xl p-5">
+          <p className="text-xs font-medium text-slate-500">Failed Uploads &amp; Conflicts</p>
+          <p
+            className={`text-3xl font-bold font-mono tabular-nums mt-2 ${
+              failedOrConflictedInspections.length > 0 || failedQueueItems.length > 0
+                ? 'text-red-700'
+                : 'text-emerald-700'
+            }`}
+          >
+            {Math.max(failedOrConflictedInspections.length, failedQueueItems.length)}
+          </p>
+          <p className="text-xs text-slate-500 mt-2">
+            {failedOrConflictedInspections.length > 0 || failedQueueItems.length > 0
+              ? 'Requires one-click retry or conflict review below'
+              : 'No failed uploads or version conflicts'}
+          </p>
+        </div>
       </section>
+
+      {/* Actionable Sync & Upload Attention Panel */}
+      {(failedOrConflictedInspections.length > 0 || failedQueueItems.length > 0) && (
+        <section
+          aria-label="Actionable Sync and Upload Errors"
+          className="bg-red-50/70 border border-red-200 rounded-xl p-5 space-y-3"
+        >
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div className="flex items-start gap-2.5">
+              <AlertTriangle className="w-4 h-4 text-red-700 shrink-0 mt-0.5" />
+              <div>
+                <h2 className="text-sm font-semibold text-red-950">
+                  Action Required: Failed Uploads or Sync Conflicts
+                </h2>
+                <p className="text-xs text-red-800 mt-0.5">
+                  All field notes and original photographs remain safely stored on this device. Retry uploads or resolve conflicts directly below.
+                </p>
+              </div>
+            </div>
+            <button
+              type="button"
+              disabled={isSyncing || !readiness.effectiveOnline || !user.isAuthenticated}
+              onClick={() => triggerSyncNow()}
+              className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 min-h-[40px] text-xs font-semibold text-white bg-red-700 hover:bg-red-800 disabled:opacity-50 rounded-lg whitespace-nowrap shrink-0"
+            >
+              <RefreshCw className={`w-3.5 h-3.5 ${isSyncing ? 'animate-spin' : ''}`} />
+              {isSyncing ? 'Retrying...' : 'Retry All Syncs'}
+            </button>
+          </div>
+
+          <div className="divide-y divide-red-200/70 bg-white border border-red-200 rounded-lg overflow-hidden">
+            {failedOrConflictedInspections.map((ins) => (
+              <div
+                key={ins.id}
+                className="p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs"
+              >
+                <div className="min-w-0 space-y-0.5">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="font-mono font-semibold text-slate-900">{ins.reference}</span>
+                    <span className="text-slate-400">·</span>
+                    <span className="text-slate-700">{ins.customerName} — {ins.siteName}</span>
+                    <span className="text-slate-400">·</span>
+                    <SyncStateLabel state={ins.syncState} isOnline={readiness.effectiveOnline} />
+                  </div>
+                  <p className="text-red-700">
+                    {ins.syncError ||
+                      (ins.photoSyncState === 'failed'
+                        ? 'One or more photographs failed to upload to Firebase Storage.'
+                        : 'Synchronisation needs attention.')}
+                  </p>
+                </div>
+                <div className="flex items-center gap-2 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => onOpenInspection(ins.id)}
+                    className="px-3 py-1.5 min-h-[36px] text-xs font-semibold text-[#2563EB] bg-blue-50 hover:bg-blue-100 border border-blue-200 rounded-lg whitespace-nowrap"
+                  >
+                    {ins.syncState === 'conflict' ? 'Resolve Conflict' : 'Open Inspection'}
+                  </button>
+                </div>
+              </div>
+            ))}
+            {failedQueueItems
+              .filter(
+                (q) =>
+                  !failedOrConflictedInspections.some(
+                    (ins) => q.entityType === 'inspection' && ins.id === q.entityId
+                  )
+              )
+              .map((q) => (
+                <div
+                  key={q.id}
+                  className="p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs"
+                >
+                  <div>
+                    <span className="font-mono font-semibold text-slate-900">{q.reference}</span>
+                    <span className="mx-2 text-slate-400">·</span>
+                    <span className="text-slate-600">
+                      {q.entityType.replace('_', ' ')} (attempt {q.attempts})
+                    </span>
+                    <p className="text-red-700 mt-0.5">{q.lastError}</p>
+                  </div>
+                </div>
+              ))}
+          </div>
+        </section>
+      )}
 
       {/* Primary Operational Grid: Recent Inspections + Live AI Readiness */}
       <div className="grid grid-cols-1 xl:grid-cols-3 gap-6 items-start">
@@ -380,7 +489,10 @@ export function DashboardView({
                     </span>
                   </div>
                   <div className="flex items-center justify-between">
-                    <InferenceSourceLabel source={inferenceLogs[0].actualSource} />
+                    <InferenceSourceLabel
+                      source={inferenceLogs[0].actualSource}
+                      engine={inferenceLogs[0].engine}
+                    />
                     <span className="text-slate-400 tabular-nums">
                       {formatShortTimestamp(inferenceLogs[0].timestamp)}
                     </span>

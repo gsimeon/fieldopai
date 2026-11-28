@@ -37,6 +37,15 @@ const adminAuth = getAuth(adminApp);
 const adminAppCheck = getAppCheck(adminApp);
 
 const IS_PRODUCTION = process.env.NODE_ENV === 'production';
+const TRUST_PROXY_HOPS = (() => {
+  const raw = process.env.TRUST_PROXY_HOPS;
+  if (raw === undefined || raw === '') return 1;
+  const parsed = Number(raw);
+  if (!Number.isInteger(parsed) || parsed < 0 || parsed > 10) {
+    throw new Error(`Invalid TRUST_PROXY_HOPS configuration: ${raw}`);
+  }
+  return parsed;
+})();
 const APPCHECK_ENFORCED = IS_PRODUCTION
   ? process.env.APPCHECK_ENFORCED !== 'false'
   : process.env.APPCHECK_ENFORCED === 'true';
@@ -97,6 +106,7 @@ function validateStartupConfig() {
     firebaseProjectId: firebaseProjectId || null,
     geminiConfigured,
     cloudModel: CLOUD_MODEL,
+    trustProxyHops: TRUST_PROXY_HOPS,
     appCheckEnforced: APPCHECK_ENFORCED,
     emailVerificationRequired: REQUIRE_VERIFIED_EMAIL,
   });
@@ -313,7 +323,7 @@ async function verifyBearerToken(req: Request): Promise<{ uid: string; emailVeri
 async function startServer() {
   const app = express();
   const httpServer = http.createServer(app);
-  app.set('trust proxy', 1);
+  app.set('trust proxy', TRUST_PROXY_HOPS);
   app.use(express.json({ limit: '10mb' }));
 
   // Basic hardening headers for API responses
