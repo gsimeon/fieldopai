@@ -142,6 +142,7 @@ export function InspectionDetailView({
       await updateInspection({
         ...inspection,
         ...remoteSnapshot,
+        photos: remoteSnapshot.photos ?? [],
         version: remoteSnapshot.version || inspection.version,
         syncState: 'synced',
         syncError: undefined,

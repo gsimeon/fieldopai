@@ -79,9 +79,23 @@ describe('Security & Sync Hardening Invariants', () => {
     expect(rules).toContain('incoming().isDemoData == existing().isDemoData');
 
     const sanitized = sanitizeStructuredMeasurements([
-      { label: 'Battery Voltage', value: '49.4', unit: 'V' },
+      {
+        label: 'Battery Voltage',
+        value: '49.4',
+        unit: 'V',
+        point: 'DC bus terminals',
+        condition: 'Under 5.8 kW load',
+      },
     ]);
-    expect(sanitized).toEqual([{ label: 'Battery Voltage', value: '49.4', unit: 'V' }]);
+    expect(sanitized).toEqual([
+      {
+        label: 'Battery Voltage',
+        value: '49.4',
+        unit: 'V',
+        point: 'DC bus terminals',
+        condition: 'Under 5.8 kW load',
+      },
+    ]);
 
     const mapped = mapFirestoreInspectionData(
       {
@@ -89,6 +103,9 @@ describe('Security & Sync Hardening Invariants', () => {
         customerName: 'Test Site',
         isDemoData: true,
         structuredMeasurements: sanitized,
+        photoDownloadUrls: ['https://example.com/p1.jpg'],
+        photoStoragePaths: ['organisations/org_1/inspections/insp_1/p1.jpg'],
+        photoCaptions: ['Terminal view'],
         version: 2,
       },
       'insp_1',
@@ -97,5 +114,12 @@ describe('Security & Sync Hardening Invariants', () => {
     expect(mapped.isDemoData).toBe(true);
     expect(mapped.structuredMeasurements).toEqual(sanitized);
     expect(mapped.customerName).toBe('Test Site');
+    expect(mapped.photos).toHaveLength(1);
+    expect(mapped.photos?.[0]?.caption).toBe('Terminal view');
+  });
+
+  it('fails explicitly in processOfflineSyncQueue when a queued local record is missing', () => {
+    const syncSrc = readFileSync(resolve(process.cwd(), 'src/services/sync/sync-engine.ts'), 'utf8');
+    expect(syncSrc).toContain('was not found in local storage.');
   });
 });

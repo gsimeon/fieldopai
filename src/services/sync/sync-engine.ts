@@ -66,7 +66,7 @@ export function assertVersionMatch(
 
 export function sanitizeStructuredMeasurements(
   items: InspectionRecord['structuredMeasurements']
-): Array<{ label: string; value: string; unit: string }> {
+): Array<{ label: string; value: string; unit: string; point: string; condition: string }> {
   if (!Array.isArray(items)) return [];
   return items
     .filter((item) => item && typeof item.label === 'string' && typeof item.value === 'string')
@@ -75,7 +75,32 @@ export function sanitizeStructuredMeasurements(
       label: clampString(item.label, 80),
       value: clampString(item.value, 40),
       unit: clampString(item.unit || '', 24),
+      point: clampString(item.point || '', 80),
+      condition: clampString(item.condition || '', 80),
     }));
+}
+
+export function mapRemotePhotos(data: Record<string, unknown>): InspectionRecord['photos'] {
+  const remoteUrls = Array.isArray(data.photoDownloadUrls)
+    ? (data.photoDownloadUrls as string[])
+    : [];
+  const remotePaths = Array.isArray(data.photoStoragePaths)
+    ? (data.photoStoragePaths as string[])
+    : [];
+  const remoteCaptions = Array.isArray(data.photoCaptions)
+    ? (data.photoCaptions as string[])
+    : [];
+
+  return remoteUrls.map((url, idx) => ({
+    id: `ph_remote_${idx}`,
+    dataUrl: url,
+    downloadUrl: url,
+    storagePath: remotePaths[idx],
+    mimeType: 'image/jpeg',
+    caption: remoteCaptions[idx] || 'Synced field photograph',
+    capturedAt: new Date().toISOString(),
+    uploadState: 'uploaded' as const,
+  }));
 }
 
 export function mapFirestoreInspectionData(
@@ -112,6 +137,7 @@ export function mapFirestoreInspectionData(
     isDemoData: Boolean(data.isDemoData),
     actionsPerformed: String(data.actionsPerformed || ''),
     additionalNotes: String(data.additionalNotes || ''),
+    photos: mapRemotePhotos(data),
     photoSyncState: data.photoSyncState as InspectionRecord['photoSyncState'],
     status: (data.status as InspectionRecord['status']) || 'submitted',
     reviewNote: String(data.reviewNote || ''),
@@ -720,35 +746,39 @@ export async function processOfflineSyncQueue(
     try {
       if (item.entityType === 'inspection') {
         const rec = inspections.find((i) => i.id === item.entityId);
-        if (rec) {
-          const res = await syncInspectionToFirestore(rec, user.uid, orgId);
-          photosUploaded += res.photosUploaded;
-          photosFailed += res.photosFailed;
-          await localStore.saveInspection(res.updatedRecord);
+        if (!rec) {
+          throw new Error(`Queued inspection (${item.entityId}) was not found in local storage.`);
         }
+        const res = await syncInspectionToFirestore(rec, user.uid, orgId);
+        photosUploaded += res.photosUploaded;
+        photosFailed += res.photosFailed;
+        await localStore.saveInspection(res.updatedRecord);
       } else if (item.entityType === 'work_order') {
         const rec = workOrders.find((w) => w.id === item.entityId);
-        if (rec) {
-          const updated = await syncWorkOrderToFirestore(rec, user.uid, orgId);
-          await localStore.saveWorkOrder(updated);
+        if (!rec) {
+          throw new Error(`Queued work_order (${item.entityId}) was not found in local storage.`);
         }
+        const updated = await syncWorkOrderToFirestore(rec, user.uid, orgId);
+        await localStore.saveWorkOrder(updated);
       } else if (item.entityType === 'equipment') {
         const rec = equipment.find((e) => e.id === item.entityId);
-        if (rec) {
-          const updated = await syncEquipmentToFirestore(rec, user.uid, orgId);
-          await localStore.saveEquipment(updated);
+        if (!rec) {
+          throw new Error(`Queued equipment (${item.entityId}) was not found in local storage.`);
         }
+        const updated = await syncEquipmentToFirestore(rec, user.uid, orgId);
+        await localStore.saveEquipment(updated);
       } else if (item.entityType === 'inference_log') {
         const rec = logs.find((l) => l.id === item.entityId);
-        if (rec) {
-          await syncInferenceLogToFirestore(rec, user.uid, orgId);
-          await localStore.saveInferenceLog({
-            ...rec,
-            orgId,
-            ownerId: user.uid,
-            syncedToCloud: true,
-          });
+        if (!rec) {
+          throw new Error(`Queued inference_log (${item.entityId}) was not found in local storage.`);
         }
+        await syncInferenceLogToFirestore(rec, user.uid, orgId);
+        await localStore.saveInferenceLog({
+          ...rec,
+          orgId,
+          ownerId: user.uid,
+          syncedToCloud: true,
+        });
       }
 
       await localStore.removeSyncItem(item.id);
