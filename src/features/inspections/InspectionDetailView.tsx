@@ -14,6 +14,7 @@ import {
   Wrench,
 } from 'lucide-react';
 import { useFieldOps } from '../../context/FieldOpsContext';
+import { fetchRemoteInspectionSnapshot } from '../../services/sync/sync-engine';
 import type {
   AIResultRecord,
   AITaskType,
@@ -115,6 +116,59 @@ export function InspectionDetailView({
   const [editingResultId, setEditingResultId] = useState<string | null>(null);
   const [editedSummary, setEditedSummary] = useState('');
   const [editedEscalation, setEditedEscalation] = useState('');
+  const [remoteSnapshot, setRemoteSnapshot] = useState<Partial<InspectionRecord> | null>(null);
+  const [loadingRemote, setLoadingRemote] = useState(false);
+  const [resolvingConflict, setResolvingConflict] = useState(false);
+
+  const handleLoadRemoteConflict = async () => {
+    setLoadingRemote(true);
+    try {
+      const snap = await fetchRemoteInspectionSnapshot(inspection.orgId, inspection.id);
+      if (!snap) {
+        notify('warning', 'Remote inspection snapshot could not be found.');
+      }
+      setRemoteSnapshot(snap);
+    } catch (err) {
+      notify('error', err instanceof Error ? err.message : 'Failed to load remote version.');
+    } finally {
+      setLoadingRemote(false);
+    }
+  };
+
+  const handleAcceptRemote = async () => {
+    if (!remoteSnapshot) return;
+    setResolvingConflict(true);
+    try {
+      await updateInspection({
+        ...inspection,
+        ...remoteSnapshot,
+        version: remoteSnapshot.version || inspection.version,
+        syncState: 'synced',
+        syncError: undefined,
+      });
+      setRemoteSnapshot(null);
+      notify('success', `Accepted remote version (v${remoteSnapshot.version}) for ${inspection.reference}.`);
+    } finally {
+      setResolvingConflict(false);
+    }
+  };
+
+  const handleKeepLocal = async () => {
+    if (!remoteSnapshot) return;
+    setResolvingConflict(true);
+    try {
+      await updateInspection({
+        ...inspection,
+        version: remoteSnapshot.version || inspection.version,
+        syncState: 'pending_sync',
+        syncError: undefined,
+      });
+      setRemoteSnapshot(null);
+      notify('info', `Preserved local edits on top of remote v${remoteSnapshot.version}. Re-queued for sync.`);
+    } finally {
+      setResolvingConflict(false);
+    }
+  };
 
   const handleRunTask = async (task: AITaskType, forcedMode?: ConfiguredInferenceMode) => {
     const activeMode = forcedMode || mode;
@@ -292,6 +346,101 @@ export function InspectionDetailView({
           </button>
         </div>
       </div>
+
+      {inspection.isDemoData && (
+        <div className="bg-amber-50 border border-amber-300 rounded-xl px-4 py-3 text-xs text-amber-950 flex items-center gap-2.5">
+          <AlertTriangle className="w-4 h-4 text-amber-700 shrink-0" />
+          <span>
+            <strong className="uppercase tracking-wide">Demo Data:</strong> This inspection uses sample demonstration data and should not be treated as genuine customer evidence.
+          </span>
+        </div>
+      )}
+
+      {inspection.syncState === 'conflict' && (
+        <section className="bg-red-50 border border-red-200 rounded-xl p-5 space-y-4">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div className="flex items-start gap-3">
+              <AlertTriangle className="w-5 h-5 text-red-600 shrink-0 mt-0.5" />
+              <div>
+                <h2 className="text-sm font-semibold text-red-900">
+                  Sync Conflict Detected (Local v{inspection.version})
+                </h2>
+                <p className="text-xs text-red-800 mt-0.5">
+                  {inspection.syncError ||
+                    'Remote changes were committed while this record was edited offline. Review both versions before overwriting.'}
+                </p>
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={handleLoadRemoteConflict}
+              disabled={loadingRemote || !readiness.effectiveOnline}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-red-900 bg-white border border-red-300 rounded-lg hover:bg-red-100 disabled:opacity-50 shrink-0"
+            >
+              {loadingRemote ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : null}
+              {remoteSnapshot ? 'Refresh Remote Version' : 'Compare With Remote'}
+            </button>
+          </div>
+
+          {remoteSnapshot && (
+            <div className="bg-white border border-red-200 rounded-lg p-4 space-y-3">
+              <div className="text-xs font-semibold text-slate-700">
+                Differing Fields (Local v{inspection.version} vs Remote v{remoteSnapshot.version})
+              </div>
+              <div className="divide-y divide-slate-100 text-xs">
+                {(
+                  [
+                    ['Status', inspection.status, remoteSnapshot.status],
+                    ['Problem Description', inspection.problemDescription, remoteSnapshot.problemDescription],
+                    ['Observed Symptoms', inspection.observedSymptoms, remoteSnapshot.observedSymptoms],
+                    ['Measurements', inspection.measurements, remoteSnapshot.measurements],
+                    ['Actions Performed', inspection.actionsPerformed, remoteSnapshot.actionsPerformed],
+                    ['Review Note', inspection.reviewNote || '', remoteSnapshot.reviewNote || ''],
+                  ] as const
+                )
+                  .filter(([, localVal, remoteVal]) => (localVal || '') !== (remoteVal || ''))
+                  .map(([label, localVal, remoteVal]) => (
+                    <div key={label} className="py-2 grid grid-cols-1 md:grid-cols-3 gap-2">
+                      <div className="font-medium text-slate-700">{label}</div>
+                      <div className="bg-amber-50/70 border border-amber-200 rounded p-2 text-slate-800">
+                        <span className="block text-[10px] font-semibold uppercase text-amber-700 mb-0.5">
+                          Local
+                        </span>
+                        {localVal || '—'}
+                      </div>
+                      <div className="bg-blue-50/70 border border-blue-200 rounded p-2 text-slate-800">
+                        <span className="block text-[10px] font-semibold uppercase text-blue-700 mb-0.5">
+                          Remote
+                        </span>
+                        {remoteVal || '—'}
+                      </div>
+                    </div>
+                  ))}
+              </div>
+              <div className="flex flex-wrap items-center justify-end gap-2 pt-2 border-t border-slate-100">
+                <button
+                  type="button"
+                  onClick={handleAcceptRemote}
+                  disabled={resolvingConflict}
+                  className="px-3 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-300 rounded-lg hover:bg-slate-50 disabled:opacity-50"
+                >
+                  Accept Remote Version
+                </button>
+                {(user.role === 'supervisor' || remoteSnapshot.status !== 'approved') && (
+                  <button
+                    type="button"
+                    onClick={handleKeepLocal}
+                    disabled={resolvingConflict}
+                    className="px-3 py-1.5 text-xs font-semibold text-white bg-red-600 hover:bg-red-700 rounded-lg disabled:opacity-50"
+                  >
+                    Keep Local &amp; Re-Queue Sync
+                  </button>
+                )}
+              </div>
+            </div>
+          )}
+        </section>
+      )}
 
       {/* Main Split-Pane Workspace: Left = Technician Record, Right = Structured Hybrid AI Assistant */}
       <div className="grid grid-cols-1 xl:grid-cols-12 gap-6 items-start">

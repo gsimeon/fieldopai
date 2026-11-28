@@ -156,13 +156,13 @@ service cloud.firestore {
         && (data.photoStoragePaths.size() == 0 || data.photoStoragePaths[0] is string)
         && data.photoDownloadUrls is list && data.photoDownloadUrls.size() <= 20
         && (data.photoDownloadUrls.size() == 0 || data.photoDownloadUrls[0] is string)
-        && data.photoSyncState in ['none', 'pending', 'synced', 'failed']
+        && data.photoSyncState in ['none', 'pending', 'metadata_pending', 'synced', 'failed']
         && data.status in ['draft', 'submitted', 'under_review', 'approved']
         && data.version is int && data.version >= 1 && data.version <= 100000
         && data.aiSummary is string && data.aiSummary.size() <= 4000
         && data.lastInferenceSource in ['NONE', 'ON_DEVICE', 'IN_CLOUD', 'FORCED_ON_DEVICE', 'FORCED_IN_CLOUD', 'UNVERIFIED']
         && data.approvedByUid is string && data.approvedByUid.size() <= 128
-        && data.approvedAt is string && data.approvedAt.size() <= 64
+        && (data.approvedAt == null || data.approvedAt is timestamp)
         && data.reviewNote is string && data.reviewNote.size() <= 1000
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
@@ -331,6 +331,7 @@ service cloud.firestore {
               && get(/databases/$(database)/documents/organisations/$(orgId)/invites/$(incoming().inviteCode)).data.expiresAt > request.time
               && get(/databases/$(database)/documents/organisations/$(orgId)/invites/$(incoming().inviteCode)).data.useCount < get(/databases/$(database)/documents/organisations/$(orgId)/invites/$(incoming().inviteCode)).data.maxUses
               && incoming().role == get(/databases/$(database)/documents/organisations/$(orgId)/invites/$(incoming().inviteCode)).data.role
+              && getAfter(/databases/$(database)/documents/organisations/$(orgId)/invites/$(incoming().inviteCode)).data.useCount == get(/databases/$(database)/documents/organisations/$(orgId)/invites/$(incoming().inviteCode)).data.useCount + 1
             )
             || isOrgSupervisor(orgId)
           );
@@ -398,7 +399,7 @@ service cloud.firestore {
           && incoming().ownerId == request.auth.uid
           && incoming().status in ['draft', 'submitted']
           && incoming().approvedByUid == ''
-          && incoming().approvedAt == ''
+          && incoming().approvedAt == null
           && incoming().version == 1
           && incoming().createdAt == request.time
           && incoming().updatedAt == request.time;
@@ -432,7 +433,10 @@ service cloud.firestore {
             ) || (
               isOrgSupervisor(orgId)
               && existing().status != 'approved'
-              && (incoming().status != 'approved' || (incoming().approvedByUid == request.auth.uid && incoming().approvedAt.size() > 0))
+              && (
+                (incoming().status == 'approved' && incoming().approvedByUid == request.auth.uid && incoming().approvedAt == request.time)
+                || (incoming().status != 'approved' && incoming().approvedByUid == existing().approvedByUid && incoming().approvedAt == existing().approvedAt)
+              )
               && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'approvedByUid', 'approvedAt', 'reviewNote', 'version', 'updatedAt'])
             )
           );
@@ -440,6 +444,22 @@ service cloud.firestore {
           && isValidId(inspectionId)
           && existing().ownerId == request.auth.uid
           && existing().status == 'draft';
+
+        // Append-only approval & review audit trail
+        match /approvalEvents/{eventId} {
+          allow get, list: if isOrgMember(orgId) && isValidId(eventId);
+          allow create: if isOrgSupervisor(orgId)
+            && isValidId(eventId)
+            && request.resource.data.keys().hasOnly(['id', 'inspectionId', 'orgId', 'decision', 'actorUid', 'note', 'createdAt'])
+            && request.resource.data.id == eventId
+            && request.resource.data.inspectionId == inspectionId
+            && request.resource.data.orgId == orgId
+            && request.resource.data.decision in ['approved', 'returned_for_correction', 'under_review']
+            && request.resource.data.actorUid == request.auth.uid
+            && request.resource.data.note is string && request.resource.data.note.size() <= 1000
+            && request.resource.data.createdAt == request.time;
+          allow update, delete: if false;
+        }
       }
 
       // Subcollection: workOrders

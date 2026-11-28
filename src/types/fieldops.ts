@@ -14,7 +14,7 @@ export type SyncState = 'synced' | 'pending_sync' | 'sync_failed' | 'local_only'
 
 export type PhotoUploadState = 'local_only' | 'uploading' | 'uploaded' | 'failed';
 
-export type PhotoSyncSummaryState = 'none' | 'pending' | 'synced' | 'failed';
+export type PhotoSyncSummaryState = 'none' | 'pending' | 'metadata_pending' | 'synced' | 'failed';
 
 export type WorkOrderPriority = 'Low' | 'Medium' | 'High' | 'Critical';
 
@@ -95,6 +95,14 @@ export interface InspectionPhoto {
   uploadError?: string;
 }
 
+export interface StructuredMeasurement {
+  label: string;
+  value: string;
+  unit: string;
+  point?: string;
+  condition?: string;
+}
+
 export interface InspectionRecord {
   id: string;
   reference: string;
@@ -119,6 +127,8 @@ export interface InspectionRecord {
   errorCodes: string;
   observedSymptoms: string;
   measurements: string;
+  structuredMeasurements?: StructuredMeasurement[];
+  isDemoData?: boolean;
   actionsPerformed: string;
   additionalNotes: string;
   photos: InspectionPhoto[];

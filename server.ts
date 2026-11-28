@@ -36,8 +36,13 @@ const adminApp = getApps().length
 const adminAuth = getAuth(adminApp);
 const adminAppCheck = getAppCheck(adminApp);
 
-const APPCHECK_ENFORCED = process.env.APPCHECK_ENFORCED === 'true';
-const REQUIRE_VERIFIED_EMAIL = process.env.REQUIRE_VERIFIED_EMAIL === 'true';
+const IS_PRODUCTION = process.env.NODE_ENV === 'production';
+const APPCHECK_ENFORCED = IS_PRODUCTION
+  ? process.env.APPCHECK_ENFORCED !== 'false'
+  : process.env.APPCHECK_ENFORCED === 'true';
+const REQUIRE_VERIFIED_EMAIL = IS_PRODUCTION
+  ? process.env.REQUIRE_VERIFIED_EMAIL !== 'false'
+  : process.env.REQUIRE_VERIFIED_EMAIL === 'true';
 
 function logOperationalEvent(
   level: 'info' | 'warn' | 'error',
@@ -80,12 +85,20 @@ function validateStartupConfig() {
       cloudModel: CLOUD_MODEL,
     });
   }
+  if (IS_PRODUCTION && (!APPCHECK_ENFORCED || !REQUIRE_VERIFIED_EMAIL)) {
+    logOperationalEvent('warn', 'startup.security_weakened_in_production', {
+      appCheckEnforced: APPCHECK_ENFORCED,
+      emailVerificationRequired: REQUIRE_VERIFIED_EMAIL,
+    });
+  }
   logOperationalEvent('info', 'startup.config_validated', {
     port: PORT,
     nodeEnv: process.env.NODE_ENV || 'development',
     firebaseProjectId: firebaseProjectId || null,
     geminiConfigured,
     cloudModel: CLOUD_MODEL,
+    appCheckEnforced: APPCHECK_ENFORCED,
+    emailVerificationRequired: REQUIRE_VERIFIED_EMAIL,
   });
 }
 

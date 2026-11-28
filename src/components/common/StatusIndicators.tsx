@@ -86,6 +86,7 @@ export function PhotoSyncStateLabel({
     { label: string; color: string; Icon: typeof Camera }
   > = {
     synced: { label: 'Evidence synchronised', color: 'text-emerald-700', Icon: Camera },
+    metadata_pending: { label: 'Evidence uploaded · metadata pending', color: 'text-amber-700', Icon: UploadCloud },
     pending: { label: 'Evidence saved on device', color: 'text-amber-700', Icon: UploadCloud },
     failed: { label: 'Evidence upload failed', color: 'text-red-700', Icon: AlertCircle },
   };

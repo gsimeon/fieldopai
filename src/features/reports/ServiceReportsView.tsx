@@ -108,6 +108,12 @@ export function ServiceReportsView({ initialInspectionId }: ServiceReportsViewPr
         </div>
       ) : (
         <article className="print-only-report bg-white border border-slate-200 rounded-xl p-8 lg:p-10 max-w-4xl mx-auto space-y-8">
+          {inspection.isDemoData && (
+            <div className="bg-amber-50 border-2 border-amber-400 rounded-lg px-4 py-3 text-xs text-amber-950 font-medium">
+              <strong className="uppercase tracking-wide">DEMO DATA — NOT FOR CUSTOMER EVIDENCE:</strong>{' '}
+              This report contains sample demonstration scenario data and must not be exported or issued as verified field documentation.
+            </div>
+          )}
           {/* Report Letterhead */}
           <header className="flex flex-col sm:flex-row sm:items-start justify-between gap-4 border-b border-slate-200 pb-6">
             <div>

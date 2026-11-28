@@ -124,6 +124,15 @@ export function NewInspectionForm({
 
   const [observedSymptoms, setObservedSymptoms] = useState('');
   const [measurements, setMeasurements] = useState('');
+  const [structuredReadings, setStructuredReadings] = useState<Record<string, string>>({
+    batteryVoltage: '',
+    pvVoltage: '',
+    acVoltage: '',
+    batteryCurrent: '',
+    ambientTemp: '',
+    acLoad: '',
+  });
+  const [isDemoData, setIsDemoData] = useState(false);
   const [actionsPerformed, setActionsPerformed] = useState('');
   const [additionalNotes, setAdditionalNotes] = useState('');
 
@@ -266,6 +275,15 @@ export function NewInspectionForm({
     setErrorCodes('');
     setObservedSymptoms('');
     setMeasurements('');
+    setStructuredReadings({
+      batteryVoltage: '',
+      pvVoltage: '',
+      acVoltage: '',
+      batteryCurrent: '',
+      ambientTemp: '',
+      acLoad: '',
+    });
+    setIsDemoData(false);
     setActionsPerformed('');
     setAdditionalNotes('');
     setPhotos([]);
@@ -292,6 +310,15 @@ export function NewInspectionForm({
       'Fan ramps to high speed within 10 minutes of restart; battery icon flashes red prior to trip. Technician has not yet recorded battery terminal voltage under load.'
     );
     setMeasurements('No-load inverter DC reading: 49.4V; AC load ~5.8 kW before trip.');
+    setStructuredReadings({
+      batteryVoltage: '49.4',
+      pvVoltage: '320',
+      acVoltage: '230',
+      batteryCurrent: '42',
+      ambientTemp: '37',
+      acLoad: '5.8',
+    });
+    setIsDemoData(true);
     setActionsPerformed('Verified AC output breaker closed and inspected enclosure airflow clearances.');
     setAdditionalNotes('Captured offline at remote site with zero cellular signal.');
     setPhotos([
@@ -331,6 +358,7 @@ export function NewInspectionForm({
   };
 
   const handleAddSamplePhoto = (sample: (typeof SAMPLE_SOLAR_PHOTOS)[number]) => {
+    setIsDemoData(true);
     setPhotos((prev) => [
       ...prev.slice(0, 5),
       {
@@ -372,6 +400,28 @@ export function NewInspectionForm({
     setValidationError(null);
     setSaving(true);
     try {
+      const structuredMeasurements = [
+        { key: 'batteryVoltage', label: 'Battery Voltage', unit: 'V' },
+        { key: 'pvVoltage', label: 'PV Input Voltage', unit: 'V' },
+        { key: 'acVoltage', label: 'AC Output Voltage', unit: 'V' },
+        { key: 'batteryCurrent', label: 'Battery Current', unit: 'A' },
+        { key: 'ambientTemp', label: 'Ambient Temperature', unit: '°C' },
+        { key: 'acLoad', label: 'AC Load', unit: 'kW' },
+      ]
+        .filter((item) => structuredReadings[item.key]?.trim())
+        .map((item) => ({
+          label: item.label,
+          value: structuredReadings[item.key].trim(),
+          unit: item.unit,
+        }));
+
+      const formattedStructured = structuredMeasurements
+        .map((m) => `${m.label}: ${m.value} ${m.unit}`)
+        .join('; ');
+      const combinedMeasurements = [formattedStructured, measurements.trim()]
+        .filter(Boolean)
+        .join(' | ');
+
       const created = await createInspection({
         orgName: user.orgName,
         customerName: customerName.trim() || 'Draft Customer Site',
@@ -390,7 +440,9 @@ export function NewInspectionForm({
         operatingConditions: operatingConditions.trim(),
         errorCodes: errorCodes.trim(),
         observedSymptoms: observedSymptoms.trim(),
-        measurements: measurements.trim(),
+        measurements: combinedMeasurements,
+        structuredMeasurements,
+        isDemoData,
         actionsPerformed: actionsPerformed.trim(),
         additionalNotes: additionalNotes.trim(),
         photos,
@@ -746,6 +798,36 @@ export function NewInspectionForm({
             <p className="text-xs text-slate-500 mt-0.5">
               Record safe readings taken with calibrated instruments and non-live actions completed.
             </p>
+          </div>
+
+          <div className="grid grid-cols-2 sm:grid-cols-3 gap-3 p-3.5 bg-slate-50 border border-slate-200 rounded-lg">
+            {[
+              { key: 'batteryVoltage', label: 'Battery Voltage', unit: 'V', placeholder: '49.4' },
+              { key: 'pvVoltage', label: 'PV Input Voltage', unit: 'V', placeholder: '320' },
+              { key: 'acVoltage', label: 'AC Output Voltage', unit: 'V', placeholder: '230' },
+              { key: 'batteryCurrent', label: 'Battery Current', unit: 'A', placeholder: '42' },
+              { key: 'ambientTemp', label: 'Ambient Temp', unit: '°C', placeholder: '37' },
+              { key: 'acLoad', label: 'AC Load', unit: 'kW', placeholder: '5.8' },
+            ].map((field) => (
+              <label key={field.key} className="block space-y-1">
+                <span className="text-[11px] font-medium text-slate-600">
+                  {field.label} ({field.unit})
+                </span>
+                <input
+                  type="text"
+                  inputMode="decimal"
+                  value={structuredReadings[field.key] || ''}
+                  onChange={(e) =>
+                    setStructuredReadings((prev) => ({
+                      ...prev,
+                      [field.key]: e.target.value,
+                    }))
+                  }
+                  placeholder={field.placeholder}
+                  className="w-full px-2.5 py-1.5 text-xs border border-slate-200 rounded-md bg-white font-mono"
+                />
+              </label>
+            ))}
           </div>
 
           <label className="block space-y-1.5">

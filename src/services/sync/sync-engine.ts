@@ -64,6 +64,36 @@ export function assertVersionMatch(
   }
 }
 
+export async function fetchRemoteInspectionSnapshot(
+  orgId: string,
+  inspectionId: string
+): Promise<Partial<InspectionRecord> | null> {
+  if (!db || !orgId || !inspectionId) return null;
+  const snap = await getDoc(doc(db, 'organisations', orgId, 'inspections', inspectionId));
+  if (!snap.exists()) return null;
+  const data = snap.data();
+  return {
+    id: String(data.id || inspectionId),
+    orgId: String(data.orgId || orgId),
+    status: data.status || 'submitted',
+    problemDescription: String(data.problemDescription || ''),
+    observedSymptoms: String(data.observedSymptoms || ''),
+    measurements: String(data.measurements || ''),
+    actionsPerformed: String(data.actionsPerformed || ''),
+    additionalNotes: String(data.additionalNotes || ''),
+    reviewNote: String(data.reviewNote || ''),
+    approvedByUid: String(data.approvedByUid || ''),
+    approvedAt:
+      typeof data.approvedAt?.toDate === 'function'
+        ? data.approvedAt.toDate().toISOString()
+        : typeof data.approvedAt === 'string'
+          ? data.approvedAt
+          : '',
+    version: Number(data.version || 1),
+    aiSummary: String(data.aiSummary || ''),
+  };
+}
+
 export function buildDeterministicOrgId(uid: string): string {
   const safeUid = uid.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 40) || 'default';
   return `org_${safeUid}`;
@@ -222,6 +252,13 @@ async function syncInspectionToFirestore(
       const remoteVersion = Number(existingData.version || 1);
       assertVersionMatch('inspection', record.id, localVersion, remoteVersion);
       const nextVersion = remoteVersion + 1;
+      const isNewlyApproved = record.status === 'approved' && existingData.status !== 'approved';
+      const nextApprovedByUid = isNewlyApproved
+        ? uid
+        : clampString(existingData.approvedByUid || '', 128);
+      const nextApprovedAt = isNewlyApproved
+        ? serverTimestamp()
+        : (existingData.approvedAt ?? null);
       tx.set(docRef, {
         id: record.id,
         reference: clampString(record.reference, 32) || 'INS-000',
@@ -252,8 +289,8 @@ async function syncInspectionToFirestore(
         photoDownloadUrls: initialUrls,
         photoSyncState: initialPhotoSyncState,
         status: record.status,
-        approvedByUid: clampString(record.approvedByUid || existingData.approvedByUid || '', 128),
-        approvedAt: clampString(record.approvedAt || existingData.approvedAt || '', 64),
+        approvedByUid: nextApprovedByUid,
+        approvedAt: nextApprovedAt,
         reviewNote: clampString(record.reviewNote || existingData.reviewNote || '', 1000),
         version: nextVersion,
         aiSummary: clampString(record.aiSummary, 4000),
@@ -261,6 +298,19 @@ async function syncInspectionToFirestore(
         createdAt: existingData.createdAt,
         updatedAt: serverTimestamp(),
       });
+      if (isNewlyApproved || (record.status === 'under_review' && existingData.status !== 'under_review')) {
+        const eventId = `evt-${nextVersion}-${Date.now().toString(36)}`;
+        const eventRef = doc(db, 'organisations', orgId, 'inspections', record.id, 'approvalEvents', eventId);
+        tx.set(eventRef, {
+          id: eventId,
+          inspectionId: record.id,
+          orgId,
+          decision: isNewlyApproved ? 'approved' : 'under_review',
+          actorUid: uid,
+          note: clampString(record.reviewNote || '', 1000),
+          createdAt: serverTimestamp(),
+        });
+      }
       return {
         ownerId: String(existingData.ownerId || uid),
         version: nextVersion,
@@ -298,7 +348,7 @@ async function syncInspectionToFirestore(
       photoSyncState: initialPhotoSyncState,
       status: record.status === 'draft' ? 'draft' : 'submitted',
       approvedByUid: '',
-      approvedAt: '',
+      approvedAt: null,
       reviewNote: '',
       version: 1,
       aiSummary: clampString(record.aiSummary, 4000),
@@ -315,7 +365,13 @@ async function syncInspectionToFirestore(
   const photoSyncState = photoUploadOutcome.photoSyncState;
   let finalVersion = txResult.version;
 
-  if (photoUploadOutcome.uploadedCount > 0 || photoUploadOutcome.failedCount > 0) {
+  const needsMetadataCommit =
+    photoUploadOutcome.uploadedCount > 0 ||
+    photoUploadOutcome.failedCount > 0 ||
+    (record.photoSyncState === 'metadata_pending' &&
+      updatedPhotos.some((p) => p.uploadState === 'uploaded'));
+
+  if (needsMetadataCommit) {
     const photoCaptions = updatedPhotos
       .slice(0, 20)
       .map((p) => clampString(p.caption || 'Field photo', 180));
@@ -328,25 +384,60 @@ async function syncInspectionToFirestore(
       .map((p) => p.downloadUrl || '')
       .filter((s) => s.length > 0);
 
-    finalVersion = await runTransaction(db, async (tx) => {
-      const snap = await tx.get(docRef);
-      if (!snap.exists()) return txResult.version;
-      const remoteVer = Number(snap.data().version || txResult.version);
-      if (remoteVer !== txResult.version) {
-        return remoteVer;
-      }
-      const nextVer = remoteVer + 1;
-      tx.update(docRef, {
-        photoCount: Math.min(20, updatedPhotos.length),
-        photoCaptions,
-        photoStoragePaths,
-        photoDownloadUrls,
-        photoSyncState,
-        version: nextVer,
-        updatedAt: serverTimestamp(),
+    try {
+      finalVersion = await runTransaction(db, async (tx) => {
+        const snap = await tx.get(docRef);
+        if (!snap.exists()) {
+          throw new Error('Remote inspection document disappeared before photo metadata could be saved.');
+        }
+        const remoteVer = Number(snap.data().version || txResult.version);
+        assertVersionMatch('inspection', record.id, txResult.version, remoteVer);
+        const nextVer = remoteVer + 1;
+        tx.update(docRef, {
+          photoCount: Math.min(20, updatedPhotos.length),
+          photoCaptions,
+          photoStoragePaths,
+          photoDownloadUrls,
+          photoSyncState,
+          version: nextVer,
+          updatedAt: serverTimestamp(),
+        });
+        return nextVer;
       });
-      return nextVer;
+    } catch (metadataError) {
+      const isConflict = metadataError instanceof SyncConflictError;
+      const pendingPhotoState =
+        photoUploadOutcome.failedCount > 0 ? 'failed' : 'metadata_pending';
+      await localStore.saveInspection({
+        ...record,
+        orgId,
+        ownerId: txResult.ownerId,
+        photos: updatedPhotos,
+        photoSyncState: pendingPhotoState,
+        version: txResult.version,
+        syncState: isConflict ? 'conflict' : 'sync_failed',
+        syncError:
+          metadataError instanceof Error
+            ? `Photos uploaded, but metadata commit failed: ${metadataError.message}`
+            : 'Photos uploaded, but metadata commit failed.',
+      });
+      throw metadataError;
+    }
+  }
+
+  if (photoUploadOutcome.failedCount > 0 || (photoSyncState !== 'none' && photoSyncState !== 'synced')) {
+    // Persist uploaded/failed photo states locally, then fail the queue item so remaining photos retry
+    await localStore.saveInspection({
+      ...record,
+      orgId,
+      ownerId: txResult.ownerId,
+      photos: updatedPhotos,
+      photoSyncState,
+      version: finalVersion,
+      syncState: 'sync_failed',
+      syncError: `${photoUploadOutcome.failedCount} photograph(s) failed to upload; retry queued.`,
     });
+    throw new Error(`${photoUploadOutcome.failedCount} photograph(s) failed to upload to Storage.`);
   }
 
   return {
@@ -706,15 +797,15 @@ export async function pullRemoteRecordsForOrganisation(
         existing?.photos && existing.photos.length > 0
           ? existing.photos
           : remoteUrls.map((url, idx) => ({
-              id: `ph_remote_${idx}`,
-              dataUrl: url,
-              downloadUrl: url,
-              storagePath: remotePaths[idx],
-              mimeType: 'image/jpeg',
-              caption: remoteCaptions[idx] || 'Synced field photograph',
-              capturedAt: new Date().toISOString(),
-              uploadState: 'uploaded' as const,
-            }));
+            id: `ph_remote_${idx}`,
+            dataUrl: url,
+            downloadUrl: url,
+            storagePath: remotePaths[idx],
+            mimeType: 'image/jpeg',
+            caption: remoteCaptions[idx] || 'Synced field photograph',
+            capturedAt: new Date().toISOString(),
+            uploadState: 'uploaded' as const,
+          }));
 
       const merged: InspectionRecord = {
         id: d.id,
@@ -748,7 +839,12 @@ export async function pullRemoteRecordsForOrganisation(
           computePhotoSyncState(photos),
         status: data.status || 'submitted',
         approvedByUid: String(data.approvedByUid || ''),
-        approvedAt: String(data.approvedAt || ''),
+        approvedAt:
+          typeof data.approvedAt?.toDate === 'function'
+            ? data.approvedAt.toDate().toISOString()
+            : typeof data.approvedAt === 'string'
+              ? data.approvedAt
+              : '',
         reviewNote: String(data.reviewNote || ''),
         syncState: 'synced',
         version: Number(data.version || 1),
