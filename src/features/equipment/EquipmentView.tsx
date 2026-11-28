@@ -350,15 +350,18 @@ export function EquipmentView() {
               </div>
 
               {assetHistory.faultCodes.length > 0 && (
-                <div className="bg-amber-50/70 border border-amber-200 rounded-lg p-3 text-xs text-amber-950 space-y-1">
+                <div className="bg-amber-50/70 border border-amber-200 rounded-lg p-3 text-xs text-amber-950 space-y-1.5">
                   <div className="font-semibold flex items-center gap-1.5 text-amber-900">
                     <AlertCircle className="w-3.5 h-3.5" />
-                    Recorded Fault Codes
+                    Recorded &amp; Recurring Fault Codes
                   </div>
                   <div className="flex flex-wrap gap-x-4 gap-y-1 font-mono text-[11px]">
                     {assetHistory.faultCodes.map(([code, count]) => (
-                      <span key={code}>
-                        {code} ({count}×)
+                      <span
+                        key={code}
+                        className={count >= 2 ? 'text-red-800 font-semibold' : 'text-amber-950'}
+                      >
+                        {code} ({count}×{count >= 2 ? ' — Recurring' : ''})
                       </span>
                     ))}
                   </div>
@@ -396,6 +399,12 @@ export function EquipmentView() {
                       {ins.measurements && (
                         <p className="text-[11px] font-mono text-slate-600">
                           Measurements: {ins.measurements}
+                        </p>
+                      )}
+                      {ins.actionsPerformed && (
+                        <p className="text-[11px] text-slate-700">
+                          <strong className="text-slate-800">Actions Performed:</strong>{' '}
+                          {ins.actionsPerformed}
                         </p>
                       )}
                     </div>
@@ -499,9 +508,20 @@ export function EquipmentView() {
                         </div>
                       </div>
                       <p className="text-xs text-slate-800 leading-relaxed">{wo.reportedFault}</p>
+                      {wo.recommendedSteps && (
+                        <p className="text-[11px] text-slate-700 whitespace-pre-line leading-relaxed">
+                          <strong className="text-slate-800">Corrective Actions:</strong>{' '}
+                          {wo.recommendedSteps}
+                        </p>
+                      )}
                       {wo.requiredParts && (
                         <p className="text-[11px] text-slate-600">
                           <strong className="text-slate-700">Parts / Tools:</strong> {wo.requiredParts}
+                        </p>
+                      )}
+                      {wo.supervisorNote && (
+                        <p className="text-[11px] text-slate-600 italic">
+                          Supervisor Note: &ldquo;{wo.supervisorNote}&rdquo;
                         </p>
                       )}
                     </div>

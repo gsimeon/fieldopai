@@ -140,9 +140,9 @@ export function ServiceReportsView({ initialInspectionId }: ServiceReportsViewPr
               <h3 className="text-xs font-semibold text-slate-500 border-b border-slate-100 pb-1.5">
                 Customer &amp; Site Details
               </h3>
-              <p className="font-semibold text-slate-900">{inspection.customerName}</p>
-              <p className="text-slate-700">{inspection.siteName}</p>
-              <p className="text-xs text-slate-500">{inspection.siteLocation || 'Not specified'}</p>
+              <p className="font-semibold text-slate-900 break-words">{inspection.customerName}</p>
+              <p className="text-slate-700 break-words">{inspection.siteName}</p>
+              <p className="text-xs text-slate-500 break-words">{inspection.siteLocation || 'Not specified'}</p>
               <p className="text-xs text-slate-600 pt-1">
                 Assigned Technician: <strong>{inspection.assignedTechnician}</strong>
               </p>
@@ -169,9 +169,14 @@ export function ServiceReportsView({ initialInspectionId }: ServiceReportsViewPr
 
           {/* Primary Human Observations */}
           <section className="space-y-4 border-t border-slate-200 pt-6">
-            <h3 className="text-sm font-bold text-slate-900">
-              1. Technician Field Observations (Primary Record)
-            </h3>
+            <div className="flex flex-wrap items-baseline justify-between gap-2">
+              <h3 className="text-sm font-bold text-slate-900">
+                1. Technician Field Observations (Primary Human Record)
+              </h3>
+              <span className="font-mono text-[11px] text-slate-600">
+                Author: {inspection.assignedTechnician}
+              </span>
+            </div>
             <div className="grid grid-cols-1 md:grid-cols-2 gap-5 text-sm">
               <div>
                 <p className="text-xs font-semibold text-slate-500">Reported Problem</p>
@@ -268,11 +273,16 @@ export function ServiceReportsView({ initialInspectionId }: ServiceReportsViewPr
           )}
 
           {/* AI-Generated Recommendations with Explicit Provenance & Disclaimer */}
-          <section className="space-y-4 border-t border-slate-200 pt-6">
+          <section className="space-y-4 border-t-2 border-slate-300 pt-6">
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <h3 className="text-sm font-bold text-slate-900">
-                3. AI-Assisted Recommendations &amp; Verification Steps
-              </h3>
+              <div>
+                <h3 className="text-sm font-bold text-slate-900">
+                  3. AI-Generated Recommendations (Preliminary Guidance — Separate From Technician Record)
+                </h3>
+                <p className="text-[11px] text-slate-500 mt-0.5">
+                  Automated decision-support output requiring physical verification by a qualified technician
+                </p>
+              </div>
               <InferenceSourceLabel source={inspection.lastInferenceSource} />
             </div>
 
@@ -296,7 +306,7 @@ export function ServiceReportsView({ initialInspectionId }: ServiceReportsViewPr
                 {inspection.aiResults.slice(0, 2).map((res) => (
                   <div
                     key={res.id}
-                    className="border border-slate-200 rounded-lg p-4 space-y-3 text-xs"
+                    className="print-avoid-break border border-slate-200 rounded-lg p-4 space-y-3 text-xs"
                   >
                     <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-slate-100">
                       <span className="font-semibold text-slate-900">{res.taskLabel}</span>

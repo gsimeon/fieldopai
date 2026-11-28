@@ -216,5 +216,53 @@ describe('Security & Sync Hardening Invariants', () => {
     const uploading = resolveCompositeSyncStatus('pending_sync', 'pending', true, true);
     expect(uploading.kind).toBe('uploading');
   });
+
+  it('keeps storage.rules Firestore database ID aligned with firebase-applet-config.json', () => {
+    const config = JSON.parse(
+      readFileSync(resolve(process.cwd(), 'firebase-applet-config.json'), 'utf8')
+    ) as { firestoreDatabaseId?: string };
+    const storageRules = readFileSync(resolve(process.cwd(), 'storage.rules'), 'utf8');
+    expect(config.firestoreDatabaseId).toBeTruthy();
+    expect(storageRules).toContain(`/databases/${config.firestoreDatabaseId}/documents/organisations/`);
+  });
+
+  it('maintains a complete cross-platform package-lock.json with zero missing required or optional dependencies', () => {
+    const lock = JSON.parse(
+      readFileSync(resolve(process.cwd(), 'package-lock.json'), 'utf8')
+    ) as {
+      packages?: Record<
+        string,
+        {
+          version?: string;
+          dependencies?: Record<string, string>;
+          optionalDependencies?: Record<string, string>;
+        }
+      >;
+    };
+    const pkgs = lock.packages || {};
+    const missing: string[] = [];
+
+    for (const [pkgPath, meta] of Object.entries(pkgs)) {
+      const checkDep = (dep: string) => {
+        let cur = pkgPath;
+        while (true) {
+          const candidate = cur ? `${cur}/node_modules/${dep}` : `node_modules/${dep}`;
+          if (pkgs[candidate]) return true;
+          if (!cur) return false;
+          const idx = cur.lastIndexOf('/node_modules/');
+          cur = idx >= 0 ? cur.slice(0, idx) : '';
+        }
+      };
+      for (const dep of Object.keys(meta.dependencies || {})) {
+        if (!checkDep(dep)) missing.push(`${pkgPath} -> ${dep}`);
+      }
+      for (const dep of Object.keys(meta.optionalDependencies || {})) {
+        if (!checkDep(dep)) missing.push(`${pkgPath} -> (opt) ${dep}`);
+      }
+    }
+
+    expect(missing).toEqual([]);
+  });
 });
+
 

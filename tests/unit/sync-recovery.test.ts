@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import {
   buildApprovalEventId,
+  executeInspectionSyncLifecycle,
   isScopedPhotoStoragePath,
   isValidIsoUtcCalendarTimestamp,
   mapFirestoreInspectionData,
@@ -372,6 +373,21 @@ describe('Structured Measurement Application-Boundary Validation', () => {
     expect(isValidIsoUtcCalendarTimestamp('2026-13-01T00:00:00.000Z')).toBe(false);
     expect(isValidIsoUtcCalendarTimestamp('2026-11-28T08:12:00.000Z')).toBe(true);
 
+    // Leap years, fractional seconds, and malformed time bounds
+    expect(isValidIsoUtcCalendarTimestamp('2024-02-29T12:00:00.000Z')).toBe(true);
+    expect(isValidIsoUtcCalendarTimestamp('2028-02-29T23:59:59.999Z')).toBe(true);
+    expect(isValidIsoUtcCalendarTimestamp('2025-02-29T12:00:00.000Z')).toBe(false);
+    expect(isValidIsoUtcCalendarTimestamp('2100-02-29T00:00:00.000Z')).toBe(false);
+    expect(isValidIsoUtcCalendarTimestamp('2026-11-28T08:12:00Z')).toBe(true);
+    expect(isValidIsoUtcCalendarTimestamp('2026-11-28T08:12:00.5Z')).toBe(true);
+    expect(isValidIsoUtcCalendarTimestamp('2026-11-28T08:12:00.12Z')).toBe(true);
+    expect(isValidIsoUtcCalendarTimestamp('2026-11-28T08:12:00.123Z')).toBe(true);
+    expect(isValidIsoUtcCalendarTimestamp('2026-11-28T08:12:00.1234Z')).toBe(false);
+    expect(isValidIsoUtcCalendarTimestamp('2026-11-28T24:00:00.000Z')).toBe(false);
+    expect(isValidIsoUtcCalendarTimestamp('2026-11-28T12:60:00.000Z')).toBe(false);
+    expect(isValidIsoUtcCalendarTimestamp('2026-11-28T12:00:60.000Z')).toBe(false);
+    expect(isValidIsoUtcCalendarTimestamp('2026-11-28T12:00:00+01:00')).toBe(false);
+
     const impossibleDate = validateStructuredMeasurements([
       {
         label: 'Battery Current',
@@ -669,3 +685,369 @@ describe('Complete Conflict Comparison & Remote Snapshot Replacement', () => {
     expect(replaced.syncError).toBeUndefined();
   });
 });
+
+describe('Full Photo Synchronisation & Recovery Lifecycle', () => {
+  it('preserves uploaded photo URLs and bumped version when Storage upload succeeds but Firestore metadata commit fails, then recovers cleanly after simulated browser restart without re-uploading', async () => {
+    const localInspection = makeInspection({
+      id: 'ins_meta_fail',
+      version: 1,
+      photos: [
+        {
+          id: 'ph_1',
+          dataUrl: 'data:image/jpeg;base64,AAA',
+          mimeType: 'image/jpeg',
+          caption: 'Inverter fault screen F13',
+          capturedAt: '2026-11-28T08:15:00.000Z',
+          uploadState: 'local_only',
+        },
+      ],
+      photoSyncState: 'pending',
+    });
+
+    const queueItem: SyncQueueItem = {
+      id: 'q_inspection_ins_meta_fail',
+      orgId: 'org_1',
+      accountScope: 'uid_tech_1',
+      entityType: 'inspection',
+      entityId: 'ins_meta_fail',
+      reference: localInspection.reference,
+      operation: 'upsert',
+      attempts: 0,
+      queuedAt: '2026-11-28T08:16:00.000Z',
+    };
+
+    // Simulated persistent remote Firestore state & Storage upload tracker
+    let remoteVersion = 0;
+    let remotePhotoSyncState: string = 'none';
+    let failNextMetadataCommit = true;
+    const uploadedPhotoIds: string[] = [];
+
+    const { deps, queueMap, inspectionMap, removeSyncItem } = makeInMemoryDeps({
+      queue: [queueItem],
+      inspections: [localInspection],
+    });
+
+    const wiredSyncInspection = (rec: InspectionRecord, uid: string, orgId: string) =>
+      executeInspectionSyncLifecycle(rec, uid, orgId, {
+        commitInspectionDoc: async ({ record, initialPhotoSyncState }) => {
+          if (remoteVersion > 0 && record.version !== remoteVersion) {
+            throw new SyncConflictError('inspection', record.id, record.version, remoteVersion);
+          }
+          remoteVersion = remoteVersion === 0 ? 1 : remoteVersion + 1;
+          remotePhotoSyncState = initialPhotoSyncState || 'none';
+          return { ownerId: uid, version: remoteVersion };
+        },
+        uploadPhotos: async (targetOrgId, inspectionId, photos) => {
+          let uploadedCount = 0;
+          const out = photos.map((p) => {
+            if (p.uploadState === 'uploaded' && p.storagePath && p.downloadUrl) {
+              return p; // Already uploaded -> do NOT re-upload
+            }
+            uploadedPhotoIds.push(p.id);
+            uploadedCount += 1;
+            return {
+              ...p,
+              storagePath: `organisations/${targetOrgId}/inspections/${inspectionId}/${p.id}.jpg`,
+              downloadUrl: `https://storage.example.test/${p.id}.jpg`,
+              uploadState: 'uploaded' as const,
+              uploadError: undefined,
+            };
+          });
+          return {
+            photos: out,
+            photoSyncState: computePhotoSyncState(out),
+            uploadedCount,
+            failedCount: 0,
+          };
+        },
+        commitPhotoMetadata: async ({ expectedVersion, photoSyncState }) => {
+          if (failNextMetadataCommit) {
+            failNextMetadataCommit = false;
+            throw new Error('Firestore metadata transaction timed out offline');
+          }
+          if (expectedVersion !== remoteVersion) {
+            throw new SyncConflictError('inspection', 'ins_meta_fail', expectedVersion, remoteVersion);
+          }
+          remoteVersion += 1;
+          remotePhotoSyncState = photoSyncState;
+          return remoteVersion;
+        },
+        saveLocalInspection: async (updated) => {
+          inspectionMap.set(updated.id, { ...updated });
+        },
+      });
+
+    deps.syncInspection = wiredSyncInspection;
+
+    // Attempt 1: Doc created (v1), photo uploaded to Storage, metadata commit fails
+    const attempt1 = await processOfflineSyncQueue(true, 'org_1', deps);
+    expect(attempt1.failedCount).toBe(1);
+    expect(attempt1.syncedCount).toBe(0);
+    expect(removeSyncItem).not.toHaveBeenCalled();
+    expect(uploadedPhotoIds).toEqual(['ph_1']);
+
+    // Crucial invariant: processOfflineSyncQueue MUST NOT clobber the uploaded photo metadata or bumped version!
+    const persistedAfterCrash = inspectionMap.get('ins_meta_fail')!;
+    expect(persistedAfterCrash.syncState).toBe('sync_failed');
+    expect(persistedAfterCrash.photoSyncState).toBe('metadata_pending');
+    expect(persistedAfterCrash.version).toBe(1);
+    expect(persistedAfterCrash.photos[0].uploadState).toBe('uploaded');
+    expect(persistedAfterCrash.photos[0].storagePath).toBe(
+      'organisations/org_1/inspections/ins_meta_fail/ph_1.jpg'
+    );
+    expect(persistedAfterCrash.photos[0].downloadUrl).toBe('https://storage.example.test/ph_1.jpg');
+
+    // Simulate closing and reopening the browser (fresh deps seeded strictly from persisted IndexedDB state)
+    const restarted = makeInMemoryDeps({
+      queue: Array.from(queueMap.values()),
+      inspections: Array.from(inspectionMap.values()),
+    });
+    restarted.deps.syncInspection = (rec, uid, orgId) =>
+      executeInspectionSyncLifecycle(rec, uid, orgId, {
+        commitInspectionDoc: async ({ record, initialPhotoSyncState }) => {
+          if (record.version !== remoteVersion) {
+            throw new SyncConflictError('inspection', record.id, record.version, remoteVersion);
+          }
+          remoteVersion += 1;
+          remotePhotoSyncState = initialPhotoSyncState || 'none';
+          return { ownerId: uid, version: remoteVersion };
+        },
+        uploadPhotos: async (_o, _i, photos) => {
+          let uploadedCount = 0;
+          const out = photos.map((p) => {
+            if (p.uploadState === 'uploaded' && p.storagePath && p.downloadUrl) {
+              return p;
+            }
+            uploadedPhotoIds.push(p.id);
+            uploadedCount += 1;
+            return p;
+          });
+          return {
+            photos: out,
+            photoSyncState: computePhotoSyncState(out),
+            uploadedCount,
+            failedCount: 0,
+          };
+        },
+        commitPhotoMetadata: async () => {
+          throw new Error('Should not need redundant Step 3 transaction when Step 1 already synced metadata');
+        },
+        saveLocalInspection: async (updated) => {
+          restarted.inspectionMap.set(updated.id, { ...updated });
+        },
+      });
+
+    // Attempt 2 after reconnect: commits synced metadata in Step 1 without re-uploading ph_1
+    const attempt2 = await processOfflineSyncQueue(true, 'org_1', restarted.deps);
+    expect(attempt2.syncedCount).toBe(1);
+    expect(attempt2.failedCount).toBe(0);
+    expect(attempt2.conflictCount).toBe(0);
+    expect(uploadedPhotoIds).toEqual(['ph_1']); // Never re-uploaded!
+    expect(remotePhotoSyncState).toBe('synced');
+    expect(restarted.queueMap.size).toBe(0);
+    expect(restarted.inspectionMap.get('ins_meta_fail')?.syncState).toBe('synced');
+    expect(restarted.inspectionMap.get('ins_meta_fail')?.photoSyncState).toBe('synced');
+  });
+
+  it('marks conflict and preserves uploaded photo URLs when a supervisor modifies the inspection while photo upload is in-flight', async () => {
+    const localInspection = makeInspection({ id: 'ins_sup_race', version: 1 });
+    const queueItem: SyncQueueItem = {
+      id: 'q_inspection_ins_sup_race',
+      orgId: 'org_1',
+      accountScope: 'uid_tech_1',
+      entityType: 'inspection',
+      entityId: 'ins_sup_race',
+      reference: localInspection.reference,
+      operation: 'upsert',
+      attempts: 0,
+      queuedAt: '2026-11-28T08:16:00.000Z',
+    };
+
+    const { deps, queueMap, inspectionMap, removeSyncItem } = makeInMemoryDeps({
+      queue: [queueItem],
+      inspections: [localInspection],
+    });
+
+    deps.syncInspection = (rec, uid, orgId) =>
+      executeInspectionSyncLifecycle(rec, uid, orgId, {
+        commitInspectionDoc: async () => ({ ownerId: uid, version: 2 }),
+        uploadPhotos: async (targetOrgId, inspectionId, photos) => {
+          const out = photos.map((p) => ({
+            ...p,
+            storagePath: `organisations/${targetOrgId}/inspections/${inspectionId}/${p.id}.jpg`,
+            downloadUrl: `https://storage.example.test/${p.id}.jpg`,
+            uploadState: 'uploaded' as const,
+          }));
+          return {
+            photos: out,
+            photoSyncState: computePhotoSyncState(out),
+            uploadedCount: out.length,
+            failedCount: 0,
+          };
+        },
+        // Supervisor concurrently edited the inspection to v3 while photo upload was in progress
+        commitPhotoMetadata: async ({ expectedVersion }) => {
+          throw new SyncConflictError('inspection', 'ins_sup_race', expectedVersion, 3);
+        },
+        saveLocalInspection: async (updated) => {
+          inspectionMap.set(updated.id, { ...updated });
+        },
+      });
+
+    const summary = await processOfflineSyncQueue(true, 'org_1', deps);
+    expect(summary.conflictCount).toBe(1);
+    expect(summary.syncedCount).toBe(0);
+    expect(removeSyncItem).not.toHaveBeenCalled();
+    expect(queueMap.has(queueItem.id)).toBe(true);
+
+    const saved = inspectionMap.get('ins_sup_race')!;
+    expect(saved.syncState).toBe('conflict');
+    expect(saved.photoSyncState).toBe('metadata_pending');
+    expect(saved.version).toBe(2);
+    expect(saved.photos[0].uploadState).toBe('uploaded');
+    expect(saved.photos[0].downloadUrl).toBe('https://storage.example.test/ph_local_1.jpg');
+  });
+
+  it('keeps inspection unsynced on partial photo failure and uploads only the failed photo on retry (or clean replacement after deletion)', async () => {
+    const localInspection = makeInspection({
+      id: 'ins_partial_photos',
+      version: 1,
+      photos: [
+        {
+          id: 'ph_ok',
+          dataUrl: 'data:image/jpeg;base64,AAA',
+          mimeType: 'image/jpeg',
+          caption: 'Inverter nameplate',
+          capturedAt: '2026-11-28T08:15:00.000Z',
+          uploadState: 'local_only',
+        },
+        {
+          id: 'ph_flaky',
+          dataUrl: 'data:image/jpeg;base64,BBB',
+          mimeType: 'image/jpeg',
+          caption: 'Battery lug close-up',
+          capturedAt: '2026-11-28T08:16:00.000Z',
+          uploadState: 'local_only',
+        },
+      ],
+      photoSyncState: 'pending',
+    });
+
+    const queueItem: SyncQueueItem = {
+      id: 'q_inspection_ins_partial_photos',
+      orgId: 'org_1',
+      accountScope: 'uid_tech_1',
+      entityType: 'inspection',
+      entityId: 'ins_partial_photos',
+      reference: localInspection.reference,
+      operation: 'upsert',
+      attempts: 0,
+      queuedAt: '2026-11-28T08:17:00.000Z',
+    };
+
+    let remoteVersion = 0;
+    let flakyShouldFail = true;
+    const uploadAttempts: string[] = [];
+    let lastCommittedPhotoIds: string[] = [];
+
+    const { deps, queueMap, inspectionMap } = makeInMemoryDeps({
+      queue: [queueItem],
+      inspections: [localInspection],
+    });
+
+    deps.syncInspection = (rec, uid, orgId) =>
+      executeInspectionSyncLifecycle(rec, uid, orgId, {
+        commitInspectionDoc: async ({ record }) => {
+          if (remoteVersion > 0 && record.version !== remoteVersion) {
+            throw new SyncConflictError('inspection', record.id, record.version, remoteVersion);
+          }
+          remoteVersion = remoteVersion === 0 ? 1 : remoteVersion + 1;
+          return { ownerId: uid, version: remoteVersion };
+        },
+        uploadPhotos: async (targetOrgId, inspectionId, photos) => {
+          let uploadedCount = 0;
+          let failedCount = 0;
+          const out = photos.map((p) => {
+            if (p.uploadState === 'uploaded' && p.storagePath && p.downloadUrl) {
+              return p;
+            }
+            uploadAttempts.push(p.id);
+            if (p.id === 'ph_flaky' && flakyShouldFail) {
+              flakyShouldFail = false;
+              failedCount += 1;
+              return {
+                ...p,
+                uploadState: 'failed' as const,
+                uploadError: 'Temporary Storage timeout',
+              };
+            }
+            uploadedCount += 1;
+            return {
+              ...p,
+              storagePath: `organisations/${targetOrgId}/inspections/${inspectionId}/${p.id}.jpg`,
+              downloadUrl: `https://storage.example.test/${p.id}.jpg`,
+              uploadState: 'uploaded' as const,
+              uploadError: undefined,
+            };
+          });
+          return {
+            photos: out,
+            photoSyncState: computePhotoSyncState(out),
+            uploadedCount,
+            failedCount,
+          };
+        },
+        commitPhotoMetadata: async ({ expectedVersion, finalPhotoMetadata }) => {
+          if (expectedVersion !== remoteVersion) {
+            throw new SyncConflictError('inspection', 'ins_partial_photos', expectedVersion, remoteVersion);
+          }
+          remoteVersion += 1;
+          lastCommittedPhotoIds = finalPhotoMetadata.map((m) => m.id);
+          return remoteVersion;
+        },
+        saveLocalInspection: async (updated) => {
+          inspectionMap.set(updated.id, { ...updated });
+        },
+      });
+
+    // Run 1: ph_ok uploads, ph_flaky fails -> MUST NOT report synced
+    const run1 = await processOfflineSyncQueue(true, 'org_1', deps);
+    expect(run1.failedCount).toBe(1);
+    expect(run1.syncedCount).toBe(0);
+    expect(queueMap.size).toBe(1);
+
+    const midState = inspectionMap.get('ins_partial_photos')!;
+    expect(midState.syncState).toBe('sync_failed');
+    expect(midState.photoSyncState).toBe('failed');
+    expect(midState.photos[0].uploadState).toBe('uploaded');
+    expect(midState.photos[1].uploadState).toBe('failed');
+
+    // Technician deletes ph_flaky and replaces it with a clearer shot ph_replacement before retrying
+    inspectionMap.set('ins_partial_photos', {
+      ...midState,
+      photos: [
+        midState.photos[0],
+        {
+          id: 'ph_replacement',
+          dataUrl: 'data:image/jpeg;base64,CCC',
+          mimeType: 'image/jpeg',
+          caption: 'Battery lug close-up (retaken)',
+          capturedAt: '2026-11-28T08:22:00.000Z',
+          uploadState: 'local_only',
+        },
+      ],
+    });
+
+    // Run 2: uploads ONLY ph_replacement (never re-uploads ph_ok), commits clean metadata with zero stale ph_flaky
+    const run2 = await processOfflineSyncQueue(true, 'org_1', deps);
+    expect(run2.syncedCount).toBe(1);
+    expect(run2.failedCount).toBe(0);
+    expect(run2.photosUploaded).toBe(1);
+    expect(uploadAttempts).toEqual(['ph_ok', 'ph_flaky', 'ph_replacement']);
+    expect(lastCommittedPhotoIds).toEqual(['ph_ok', 'ph_replacement']);
+    expect(queueMap.size).toBe(0);
+    expect(inspectionMap.get('ins_partial_photos')?.syncState).toBe('synced');
+    expect(inspectionMap.get('ins_partial_photos')?.photoSyncState).toBe('synced');
+  });
+});
+

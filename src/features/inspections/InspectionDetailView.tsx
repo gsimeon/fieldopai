@@ -792,10 +792,26 @@ export function InspectionDetailView({
                           </span>
                         </div>
                         {photo.uploadError && (
-                          <p className="text-[11px] text-red-700 leading-snug pt-0.5">
+                          <p className="text-[11px] text-red-700 leading-snug pt-0.5 break-words">
                             {photo.uploadError}
                           </p>
                         )}
+                        {photo.uploadState !== 'uploaded' &&
+                          readiness.effectiveOnline &&
+                          user.isAuthenticated && (
+                            <div className="pt-1.5">
+                              <button
+                                type="button"
+                                disabled={isSyncing}
+                                onClick={() => triggerSyncNow()}
+                                aria-label={`Retry upload for ${photo.caption || 'field photograph'}`}
+                                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 min-h-[34px] text-[11px] font-semibold text-[#2563EB] bg-blue-50 hover:bg-blue-100 border border-blue-200 rounded-md disabled:opacity-50"
+                              >
+                                <RefreshCw className={`w-3 h-3 ${isSyncing ? 'animate-spin' : ''}`} />
+                                {photo.uploadState === 'failed' ? 'Retry Failed Upload' : 'Upload Now'}
+                              </button>
+                            </div>
+                          )}
                       </figcaption>
                     </figure>
                   );

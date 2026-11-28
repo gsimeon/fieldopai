@@ -577,10 +577,33 @@ export async function queueEntityForSync(
   await localStore.enqueueSync(item);
 }
 
-async function syncInspectionToFirestore(
+const partialInspectionRecords = new WeakMap<object, InspectionRecord>();
+
+export interface InspectionSyncLifecycleDeps {
+  commitInspectionDoc: (params: {
+    record: InspectionRecord;
+    uid: string;
+    orgId: string;
+    validatedMeasurements: ReturnType<typeof sanitizeStructuredMeasurements>;
+    initialPhotoMetadata: SyncedPhotoMetadata[];
+    initialPhotoSyncState: InspectionRecord['photoSyncState'];
+  }) => Promise<{ ownerId: string; version: number }>;
+  uploadPhotos: typeof uploadInspectionPhotosToStorage;
+  commitPhotoMetadata: (params: {
+    record: InspectionRecord;
+    orgId: string;
+    expectedVersion: number;
+    finalPhotoMetadata: SyncedPhotoMetadata[];
+    photoSyncState: NonNullable<InspectionRecord['photoSyncState']>;
+  }) => Promise<number>;
+  saveLocalInspection: (record: InspectionRecord) => Promise<void>;
+}
+
+export async function executeInspectionSyncLifecycle(
   record: InspectionRecord,
   uid: string,
-  orgId: string
+  orgId: string,
+  lifecycleDeps: InspectionSyncLifecycleDeps
 ): Promise<{
   updatedRecord: InspectionRecord;
   photosUploaded: number;
@@ -590,186 +613,53 @@ async function syncInspectionToFirestore(
   const validatedMeasurements = sanitizeStructuredMeasurements(record.structuredMeasurements, {
     strict: true,
   });
-  const docRef = doc(db, 'organisations', orgId, 'inspections', record.id);
   const photoScope = { orgId, inspectionId: record.id };
 
   // Compute initial photoSyncState directly from the canonical serialized photoMetadata
   // so photoMetadata and photoSyncState are always 100% consistent at the Firestore rules boundary.
   const initialPhotoMetadata = serializePhotoMetadata(record.photos, photoScope);
-  const initialCaptions = initialPhotoMetadata.map((p) => p.caption);
-  const initialPaths = initialPhotoMetadata.map((p) => p.storagePath);
-  const initialUrls = initialPhotoMetadata.map((p) => p.downloadUrl);
   const initialPhotoSyncState = computePhotoSyncState(initialPhotoMetadata);
 
   // Step 1: Commit the inspection record transactionally first so storage.rules can verify
   // firestore.exists(inspectionDocPath) and ownership before accepting photo uploads.
-  const txResult = await runTransaction(db, async (tx) => {
-    const existingSnap = await tx.get(docRef);
-    const localVersion = Math.max(record.version || 1, 1);
-
-    if (existingSnap.exists()) {
-      const existingData = existingSnap.data();
-      const remoteVersion = Number(existingData.version || 1);
-      assertVersionMatch('inspection', record.id, localVersion, remoteVersion);
-      const nextVersion = remoteVersion + 1;
-      const isNewlyApproved = record.status === 'approved' && existingData.status !== 'approved';
-      const nextApprovedByUid = isNewlyApproved
-        ? uid
-        : clampString(existingData.approvedByUid || '', 128);
-      const nextApprovedAt = isNewlyApproved
-        ? serverTimestamp()
-        : (existingData.approvedAt ?? null);
-      tx.set(docRef, {
-        id: record.id,
-        reference: clampString(record.reference, 32) || 'INS-000',
-        orgId: existingData.orgId || orgId,
-        ownerId: existingData.ownerId || uid,
-        orgName: clampString(record.orgName || 'Helios Grid Services Nigeria', 120),
-        customerName: clampString(record.customerName || 'Unknown Customer', 120),
-        siteName: clampString(record.siteName || 'Unnamed Site', 120),
-        siteLocation: clampString(record.siteLocation, 200),
-        inspectionDate: clampString(record.inspectionDate, 32),
-        assignedTechnician: clampString(record.assignedTechnician, 120),
-        equipmentCategory: record.equipmentCategory,
-        manufacturer: clampString(record.manufacturer, 100),
-        model: clampString(record.model, 100),
-        serialNumber: clampString(record.serialNumber, 100),
-        installationDate: clampString(record.installationDate, 32),
-        problemDescription: clampString(record.problemDescription || 'No description provided', 2000),
-        dateFirstObserved: clampString(record.dateFirstObserved, 32),
-        operatingConditions: clampString(record.operatingConditions, 500),
-        errorCodes: clampString(record.errorCodes, 200),
-        observedSymptoms: clampString(record.observedSymptoms, 2000),
-        measurements: clampString(record.measurements, 1000),
-        structuredMeasurements: validatedMeasurements,
-        isDemoData: Boolean(existingData.isDemoData ?? record.isDemoData),
-        actionsPerformed: clampString(record.actionsPerformed, 2000),
-        additionalNotes: clampString(record.additionalNotes, 2000),
-        photoCount: initialPhotoMetadata.length,
-        photoMetadata: initialPhotoMetadata,
-        photoCaptions: initialCaptions,
-        photoStoragePaths: initialPaths,
-        photoDownloadUrls: initialUrls,
-        photoSyncState: initialPhotoSyncState,
-        status: record.status,
-        approvedByUid: nextApprovedByUid,
-        approvedAt: nextApprovedAt,
-        reviewNote: clampString(record.reviewNote || existingData.reviewNote || '', 1000),
-        version: nextVersion,
-        aiSummary: clampString(record.aiSummary, 4000),
-        lastInferenceSource: record.lastInferenceSource,
-        createdAt: existingData.createdAt,
-        updatedAt: serverTimestamp(),
-      });
-      if (isNewlyApproved || (record.status === 'under_review' && existingData.status !== 'under_review')) {
-        const decision = isNewlyApproved ? 'approved' : 'under_review';
-        const eventId = buildApprovalEventId(nextVersion, decision);
-        const eventRef = doc(db, 'organisations', orgId, 'inspections', record.id, 'approvalEvents', eventId);
-        tx.set(eventRef, {
-          id: eventId,
-          inspectionId: record.id,
-          orgId,
-          decision,
-          actorUid: uid,
-          note: clampString(record.reviewNote || '', 1000),
-          createdAt: serverTimestamp(),
-        });
-      }
-      return {
-        ownerId: String(existingData.ownerId || uid),
-        version: nextVersion,
-      };
-    }
-
-    tx.set(docRef, {
-      id: record.id,
-      reference: clampString(record.reference, 32) || 'INS-000',
-      orgId,
-      ownerId: uid,
-      orgName: clampString(record.orgName || 'Helios Grid Services Nigeria', 120),
-      customerName: clampString(record.customerName || 'Unknown Customer', 120),
-      siteName: clampString(record.siteName || 'Unnamed Site', 120),
-      siteLocation: clampString(record.siteLocation, 200),
-      inspectionDate: clampString(record.inspectionDate, 32),
-      assignedTechnician: clampString(record.assignedTechnician, 120),
-      equipmentCategory: record.equipmentCategory,
-      manufacturer: clampString(record.manufacturer, 100),
-      model: clampString(record.model, 100),
-      serialNumber: clampString(record.serialNumber, 100),
-      installationDate: clampString(record.installationDate, 32),
-      problemDescription: clampString(record.problemDescription || 'No description provided', 2000),
-      dateFirstObserved: clampString(record.dateFirstObserved, 32),
-      operatingConditions: clampString(record.operatingConditions, 500),
-      errorCodes: clampString(record.errorCodes, 200),
-      observedSymptoms: clampString(record.observedSymptoms, 2000),
-      measurements: clampString(record.measurements, 1000),
-      structuredMeasurements: validatedMeasurements,
-      isDemoData: Boolean(record.isDemoData),
-      actionsPerformed: clampString(record.actionsPerformed, 2000),
-      additionalNotes: clampString(record.additionalNotes, 2000),
-      photoCount: initialPhotoMetadata.length,
-      photoMetadata: initialPhotoMetadata,
-      photoCaptions: initialCaptions,
-      photoStoragePaths: initialPaths,
-      photoDownloadUrls: initialUrls,
-      photoSyncState: initialPhotoSyncState,
-      status: record.status === 'draft' ? 'draft' : 'submitted',
-      approvedByUid: '',
-      approvedAt: null,
-      reviewNote: '',
-      version: 1,
-      aiSummary: clampString(record.aiSummary, 4000),
-      lastInferenceSource: record.lastInferenceSource,
-      createdAt: serverTimestamp(),
-      updatedAt: serverTimestamp(),
-    });
-    return { ownerId: uid, version: 1 };
+  const txResult = await lifecycleDeps.commitInspectionDoc({
+    record,
+    uid,
+    orgId,
+    validatedMeasurements,
+    initialPhotoMetadata,
+    initialPhotoSyncState,
   });
 
   // Step 2: Upload pending local photos to Firebase Storage now that the inspection doc exists
-  const photoUploadOutcome = await uploadInspectionPhotosToStorage(orgId, record.id, record.photos);
+  const photoUploadOutcome = await lifecycleDeps.uploadPhotos(orgId, record.id, record.photos);
   const updatedPhotos = photoUploadOutcome.photos;
   const finalPhotoMetadata = serializePhotoMetadata(updatedPhotos, photoScope);
   const photoSyncState = computePhotoSyncState(finalPhotoMetadata);
   let finalVersion = txResult.version;
 
+  // Step 3: Commit updated photo metadata if Step 2 changed any photo upload state or produced failures
   const needsMetadataCommit =
-    photoUploadOutcome.uploadedCount > 0 ||
-    photoUploadOutcome.failedCount > 0 ||
-    (record.photoSyncState === 'metadata_pending' &&
-      updatedPhotos.some((p) => p.uploadState === 'uploaded'));
+    photoUploadOutcome.uploadedCount > 0 || photoUploadOutcome.failedCount > 0;
 
   if (needsMetadataCommit) {
-    const photoCaptions = finalPhotoMetadata.map((p) => p.caption);
-    const photoStoragePaths = finalPhotoMetadata.map((p) => p.storagePath);
-    const photoDownloadUrls = finalPhotoMetadata.map((p) => p.downloadUrl);
-
     try {
-      finalVersion = await runTransaction(db, async (tx) => {
-        const snap = await tx.get(docRef);
-        if (!snap.exists()) {
-          throw new Error('Remote inspection document disappeared before photo metadata could be saved.');
-        }
-        const remoteVer = Number(snap.data().version || txResult.version);
-        assertVersionMatch('inspection', record.id, txResult.version, remoteVer);
-        const nextVer = remoteVer + 1;
-        tx.update(docRef, {
-          photoCount: finalPhotoMetadata.length,
-          photoMetadata: finalPhotoMetadata,
-          photoCaptions,
-          photoStoragePaths,
-          photoDownloadUrls,
-          photoSyncState,
-          version: nextVer,
-          updatedAt: serverTimestamp(),
-        });
-        return nextVer;
+      finalVersion = await lifecycleDeps.commitPhotoMetadata({
+        record,
+        orgId,
+        expectedVersion: txResult.version,
+        finalPhotoMetadata,
+        photoSyncState,
       });
     } catch (metadataError) {
       const isConflict = metadataError instanceof SyncConflictError;
       const pendingPhotoState =
         photoUploadOutcome.failedCount > 0 ? 'failed' : 'metadata_pending';
-      await localStore.saveInspection({
+      const errObj =
+        metadataError instanceof Error
+          ? metadataError
+          : new Error('Photos uploaded, but metadata commit failed.');
+      const partialRecord: InspectionRecord = {
         ...record,
         orgId,
         ownerId: txResult.ownerId,
@@ -777,18 +667,22 @@ async function syncInspectionToFirestore(
         photoSyncState: pendingPhotoState,
         version: txResult.version,
         syncState: isConflict ? 'conflict' : 'sync_failed',
-        syncError:
-          metadataError instanceof Error
-            ? `Photos uploaded, but metadata commit failed: ${metadataError.message}`
-            : 'Photos uploaded, but metadata commit failed.',
-      });
-      throw metadataError;
+        syncError: `Photos uploaded, but metadata commit failed: ${errObj.message}`,
+      };
+      partialInspectionRecords.set(errObj, partialRecord);
+      await lifecycleDeps.saveLocalInspection(partialRecord);
+      throw errObj;
     }
   }
 
   if (photoUploadOutcome.failedCount > 0 || (photoSyncState !== 'none' && photoSyncState !== 'synced')) {
     // Persist uploaded/failed photo states locally, then fail the queue item so remaining photos retry
-    await localStore.saveInspection({
+    const errMsg =
+      photoUploadOutcome.failedCount > 0
+        ? `${photoUploadOutcome.failedCount} photograph(s) failed to upload to Storage.`
+        : 'Photographs are still pending cloud upload confirmation.';
+    const partialErr = new Error(errMsg);
+    const partialRecord: InspectionRecord = {
       ...record,
       orgId,
       ownerId: txResult.ownerId,
@@ -796,9 +690,11 @@ async function syncInspectionToFirestore(
       photoSyncState,
       version: finalVersion,
       syncState: 'sync_failed',
-      syncError: `${photoUploadOutcome.failedCount} photograph(s) failed to upload; retry queued.`,
-    });
-    throw new Error(`${photoUploadOutcome.failedCount} photograph(s) failed to upload to Storage.`);
+      syncError: `${errMsg} Retry queued.`,
+    };
+    partialInspectionRecords.set(partialErr, partialRecord);
+    await lifecycleDeps.saveLocalInspection(partialRecord);
+    throw partialErr;
   }
 
   return {
@@ -816,6 +712,190 @@ async function syncInspectionToFirestore(
     photosFailed: photoUploadOutcome.failedCount,
   };
 }
+
+async function syncInspectionToFirestore(
+  record: InspectionRecord,
+  uid: string,
+  orgId: string
+): Promise<{
+  updatedRecord: InspectionRecord;
+  photosUploaded: number;
+  photosFailed: number;
+}> {
+  const docRef = doc(db, 'organisations', orgId, 'inspections', record.id);
+
+  return executeInspectionSyncLifecycle(record, uid, orgId, {
+    commitInspectionDoc: async ({
+      record: rec,
+      uid: actorUid,
+      orgId: targetOrgId,
+      validatedMeasurements,
+      initialPhotoMetadata,
+      initialPhotoSyncState,
+    }) => {
+      const initialCaptions = initialPhotoMetadata.map((p) => p.caption);
+      const initialPaths = initialPhotoMetadata.map((p) => p.storagePath);
+      const initialUrls = initialPhotoMetadata.map((p) => p.downloadUrl);
+
+      return runTransaction(db, async (tx) => {
+        const existingSnap = await tx.get(docRef);
+        const localVersion = Math.max(rec.version || 1, 1);
+
+        if (existingSnap.exists()) {
+          const existingData = existingSnap.data();
+          const remoteVersion = Number(existingData.version || 1);
+          assertVersionMatch('inspection', rec.id, localVersion, remoteVersion);
+          const nextVersion = remoteVersion + 1;
+          const isNewlyApproved = rec.status === 'approved' && existingData.status !== 'approved';
+          const nextApprovedByUid = isNewlyApproved
+            ? actorUid
+            : clampString(existingData.approvedByUid || '', 128);
+          const nextApprovedAt = isNewlyApproved
+            ? serverTimestamp()
+            : (existingData.approvedAt ?? null);
+          tx.set(docRef, {
+            id: rec.id,
+            reference: clampString(rec.reference, 32) || 'INS-000',
+            orgId: existingData.orgId || targetOrgId,
+            ownerId: existingData.ownerId || actorUid,
+            orgName: clampString(rec.orgName || 'Helios Grid Services Nigeria', 120),
+            customerName: clampString(rec.customerName || 'Unknown Customer', 120),
+            siteName: clampString(rec.siteName || 'Unnamed Site', 120),
+            siteLocation: clampString(rec.siteLocation, 200),
+            inspectionDate: clampString(rec.inspectionDate, 32),
+            assignedTechnician: clampString(rec.assignedTechnician, 120),
+            equipmentCategory: rec.equipmentCategory,
+            manufacturer: clampString(rec.manufacturer, 100),
+            model: clampString(rec.model, 100),
+            serialNumber: clampString(rec.serialNumber, 100),
+            installationDate: clampString(rec.installationDate, 32),
+            problemDescription: clampString(rec.problemDescription || 'No description provided', 2000),
+            dateFirstObserved: clampString(rec.dateFirstObserved, 32),
+            operatingConditions: clampString(rec.operatingConditions, 500),
+            errorCodes: clampString(rec.errorCodes, 200),
+            observedSymptoms: clampString(rec.observedSymptoms, 2000),
+            measurements: clampString(rec.measurements, 1000),
+            structuredMeasurements: validatedMeasurements,
+            isDemoData: Boolean(existingData.isDemoData ?? rec.isDemoData),
+            actionsPerformed: clampString(rec.actionsPerformed, 2000),
+            additionalNotes: clampString(rec.additionalNotes, 2000),
+            photoCount: initialPhotoMetadata.length,
+            photoMetadata: initialPhotoMetadata,
+            photoCaptions: initialCaptions,
+            photoStoragePaths: initialPaths,
+            photoDownloadUrls: initialUrls,
+            photoSyncState: initialPhotoSyncState,
+            status: rec.status,
+            approvedByUid: nextApprovedByUid,
+            approvedAt: nextApprovedAt,
+            reviewNote: clampString(rec.reviewNote || existingData.reviewNote || '', 1000),
+            version: nextVersion,
+            aiSummary: clampString(rec.aiSummary, 4000),
+            lastInferenceSource: rec.lastInferenceSource,
+            createdAt: existingData.createdAt,
+            updatedAt: serverTimestamp(),
+          });
+          if (isNewlyApproved || (rec.status === 'under_review' && existingData.status !== 'under_review')) {
+            const decision = isNewlyApproved ? 'approved' : 'under_review';
+            const eventId = buildApprovalEventId(nextVersion, decision);
+            const eventRef = doc(db, 'organisations', targetOrgId, 'inspections', rec.id, 'approvalEvents', eventId);
+            tx.set(eventRef, {
+              id: eventId,
+              inspectionId: rec.id,
+              orgId: targetOrgId,
+              decision,
+              actorUid,
+              note: clampString(rec.reviewNote || '', 1000),
+              createdAt: serverTimestamp(),
+            });
+          }
+          return {
+            ownerId: String(existingData.ownerId || actorUid),
+            version: nextVersion,
+          };
+        }
+
+        tx.set(docRef, {
+          id: rec.id,
+          reference: clampString(rec.reference, 32) || 'INS-000',
+          orgId: targetOrgId,
+          ownerId: actorUid,
+          orgName: clampString(rec.orgName || 'Helios Grid Services Nigeria', 120),
+          customerName: clampString(rec.customerName || 'Unknown Customer', 120),
+          siteName: clampString(rec.siteName || 'Unnamed Site', 120),
+          siteLocation: clampString(rec.siteLocation, 200),
+          inspectionDate: clampString(rec.inspectionDate, 32),
+          assignedTechnician: clampString(rec.assignedTechnician, 120),
+          equipmentCategory: rec.equipmentCategory,
+          manufacturer: clampString(rec.manufacturer, 100),
+          model: clampString(rec.model, 100),
+          serialNumber: clampString(rec.serialNumber, 100),
+          installationDate: clampString(rec.installationDate, 32),
+          problemDescription: clampString(rec.problemDescription || 'No description provided', 2000),
+          dateFirstObserved: clampString(rec.dateFirstObserved, 32),
+          operatingConditions: clampString(rec.operatingConditions, 500),
+          errorCodes: clampString(rec.errorCodes, 200),
+          observedSymptoms: clampString(rec.observedSymptoms, 2000),
+          measurements: clampString(rec.measurements, 1000),
+          structuredMeasurements: validatedMeasurements,
+          isDemoData: Boolean(rec.isDemoData),
+          actionsPerformed: clampString(rec.actionsPerformed, 2000),
+          additionalNotes: clampString(rec.additionalNotes, 2000),
+          photoCount: initialPhotoMetadata.length,
+          photoMetadata: initialPhotoMetadata,
+          photoCaptions: initialCaptions,
+          photoStoragePaths: initialPaths,
+          photoDownloadUrls: initialUrls,
+          photoSyncState: initialPhotoSyncState,
+          status: rec.status === 'draft' ? 'draft' : 'submitted',
+          approvedByUid: '',
+          approvedAt: null,
+          reviewNote: '',
+          version: 1,
+          aiSummary: clampString(rec.aiSummary, 4000),
+          lastInferenceSource: rec.lastInferenceSource,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+        return { ownerId: actorUid, version: 1 };
+      });
+    },
+    uploadPhotos: uploadInspectionPhotosToStorage,
+    commitPhotoMetadata: async ({
+      record: rec,
+      expectedVersion,
+      finalPhotoMetadata,
+      photoSyncState,
+    }) => {
+      const photoCaptions = finalPhotoMetadata.map((p) => p.caption);
+      const photoStoragePaths = finalPhotoMetadata.map((p) => p.storagePath);
+      const photoDownloadUrls = finalPhotoMetadata.map((p) => p.downloadUrl);
+
+      return runTransaction(db, async (tx) => {
+        const snap = await tx.get(docRef);
+        if (!snap.exists()) {
+          throw new Error('Remote inspection document disappeared before photo metadata could be saved.');
+        }
+        const remoteVer = Number(snap.data().version || expectedVersion);
+        assertVersionMatch('inspection', rec.id, expectedVersion, remoteVer);
+        const nextVer = remoteVer + 1;
+        tx.update(docRef, {
+          photoCount: finalPhotoMetadata.length,
+          photoMetadata: finalPhotoMetadata,
+          photoCaptions,
+          photoStoragePaths,
+          photoDownloadUrls,
+          photoSyncState,
+          version: nextVer,
+          updatedAt: serverTimestamp(),
+        });
+        return nextVer;
+      });
+    },
+    saveLocalInspection: (updated) => localStore.saveInspection(updated),
+  });
+}
+
 
 async function syncWorkOrderToFirestore(
   record: WorkOrderRecord,
@@ -1124,12 +1204,14 @@ export async function processOfflineSyncQueue(
       });
 
       if (item.entityType === 'inspection') {
-        const rec = inspections.find((i) => i.id === item.entityId);
+        const partialRec =
+          err && typeof err === 'object' ? partialInspectionRecords.get(err) : undefined;
+        const rec = partialRec ?? inspections.find((i) => i.id === item.entityId);
         if (rec) {
           await deps.store.saveInspection({
             ...rec,
             syncState: nextSyncState,
-            syncError: reason.slice(0, 300),
+            syncError: (partialRec?.syncError || reason).slice(0, 300),
           });
         }
       } else if (item.entityType === 'work_order') {
@@ -1182,8 +1264,13 @@ export async function pullRemoteRecordsForOrganisation(
     for (const d of insSnap.docs) {
       const data = d.data() as Record<string, unknown>;
       const existing = localMap.get(d.id);
-      if (existing && (existing.syncState === 'pending_sync' || existing.syncState === 'conflict')) {
-        // Preserve unsynchronised or conflicted local edits over remote snapshot
+      if (
+        existing &&
+        (existing.syncState === 'pending_sync' ||
+          existing.syncState === 'conflict' ||
+          existing.syncState === 'sync_failed')
+      ) {
+        // Preserve unsynchronised, failed-retry, or conflicted local edits/photos over remote snapshot
         continue;
       }
 
