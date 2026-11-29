@@ -1,0 +1,42 @@
+# render.yaml — Render Web Service configuration for FieldOps AI
+# Docs: https://render.com/docs/infrastructure-as-code
+services:
+  - type: web
+    name: fieldops-ai
+    runtime: node
+    region: oregon          # Change to your preferred Render region
+    plan: starter           # 'starter' = always-on ($7/mo); 'free' spins down after 15 min
+    buildCommand: npm ci && npm run build
+    startCommand: npm start
+    healthCheckPath: /api/health
+    envVars:
+      # ── Runtime behaviour ────────────────────────────────────────────────────
+      - key: NODE_ENV
+        value: production
+
+      # Number of trusted reverse-proxy hops in front of Express.
+      # Render places one load-balancer hop in front of your service.
+      - key: TRUST_PROXY_HOPS
+        value: "1"
+
+      # ── Security gates (default-on in production) ────────────────────────────
+      - key: APPCHECK_ENFORCED
+        value: "true"
+
+      - key: REQUIRE_VERIFIED_EMAIL
+        value: "true"
+
+      # ── Secrets — set these in the Render dashboard, never commit them ───────
+      # Gemini API key from https://aistudio.google.com/apikey
+      - key: GEMINI_API_KEY
+        sync: false
+
+      # Firebase project ID (matches firebase-applet-config.json "projectId")
+      - key: FIREBASE_PROJECT_ID
+        value: fieldops-ai-e4d50
+
+      # reCAPTCHA Enterprise site key — Firebase Console → App Check → web app
+      # This is a VITE_ variable: it must be set before the build runs so Vite
+      # bakes it into the client bundle. Set it here AND redeploy if you change it.
+      - key: VITE_RECAPTCHA_ENTERPRISE_SITE_KEY
+        sync: false
