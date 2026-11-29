@@ -45,17 +45,7 @@ function buildValidInspectionPayload(overrides: Record<string, unknown> = {}) {
     errorCodes: 'F04-DC-LOW',
     observedSymptoms: 'Relay click prior to shutdown',
     measurements: 'Battery Voltage: 49.4 V',
-    structuredMeasurements: [
-      {
-        label: 'Battery Voltage',
-        value: '49.4',
-        unit: 'V',
-        point: 'DC busbar terminals',
-        condition: 'Under load',
-        capturedAt: '2026-11-28T10:15:00Z',
-        capturedByUid: TECH_A1,
-      },
-    ],
+    structuredMeasurements: [],
     isDemoData: false,
     actionsPerformed: 'Verified AC isolator continuity',
     additionalNotes: 'Captured offline',
@@ -217,6 +207,24 @@ describe('Firebase Emulator Security Rules — RBAC, Inspection Ownership & Stor
         displayName: 'Musa Ibrahim',
         role: 'technician',
         joinedAt: ts,
+        updatedAt: ts,
+      });
+      await db.doc(`organisations/${ORG_B}/equipment/eq_beta_001`).set({
+        id: 'eq_beta_001',
+        orgId: ORG_B,
+        ownerId: TECH_B1,
+        orgName: 'Beta Microgrid Ltd',
+        category: 'Inverter',
+        manufacturer: 'Victron',
+        model: 'MultiPlus-II',
+        serialNumber: 'VIC-99102',
+        siteName: 'Kano Microgrid',
+        siteLocation: 'Kano',
+        customerName: 'Kano Agro Hub',
+        installationDate: '2025-01-10',
+        status: 'Operational',
+        version: 1,
+        createdAt: ts,
         updatedAt: ts,
       });
     });
@@ -586,6 +594,14 @@ describe('Firebase Emulator Security Rules — RBAC, Inspection Ownership & Stor
           .set(buildValidInspectionPayload({ id: 'ins_unregistered_eq', equipmentId: 'eq_nonexistent_999' }))
       );
 
+      // Cross-org equipmentId (registered in ORG_B, not ORG_A) denied
+      await assertFails(
+        techA1
+          .firestore()
+          .doc(`organisations/${ORG_A}/inspections/ins_cross_org_eq`)
+          .set(buildValidInspectionPayload({ id: 'ins_cross_org_eq', equipmentId: 'eq_beta_001' }))
+      );
+
       // Omitted equipmentId denied
       const missingEqPayload = buildValidInspectionPayload({ id: 'ins_missing_eq' }) as Record<
         string,
@@ -600,16 +616,19 @@ describe('Firebase Emulator Security Rules — RBAC, Inspection Ownership & Stor
       );
     });
 
-    it('rejects forged capturedByUid on structured measurements and unbacked photoSyncState synced', async () => {
+    it('validates every measurement and photo subcollection item independently and rejects embedded bypasses', async () => {
       const techA1 = testEnv.authenticatedContext(TECH_A1, { email_verified: true });
+      const insId = 'ins_subcol_001';
+      const insPath = `organisations/${ORG_A}/inspections/${insId}`;
 
+      // Embedded non-empty structuredMeasurements or photoMetadata on parent doc is rejected
       await assertFails(
         techA1
           .firestore()
-          .doc(`organisations/${ORG_A}/inspections/ins_forged_uid`)
+          .doc(`organisations/${ORG_A}/inspections/ins_embedded_meas`)
           .set(
             buildValidInspectionPayload({
-              id: 'ins_forged_uid',
+              id: 'ins_embedded_meas',
               structuredMeasurements: [
                 {
                   label: 'Battery Voltage',
@@ -625,31 +644,84 @@ describe('Firebase Emulator Security Rules — RBAC, Inspection Ownership & Stor
           )
       );
 
+      await assertSucceeds(techA1.firestore().doc(insPath).set(buildValidInspectionPayload({ id: insId })));
+
+      // First measurement valid -> succeeds
+      await assertSucceeds(
+        techA1.firestore().doc(`${insPath}/measurements/m_00`).set({
+          label: 'Battery Voltage',
+          value: '49.4',
+          unit: 'V',
+          point: 'DC busbar',
+          condition: 'Under load',
+          capturedAt: '2026-11-28T10:15:00Z',
+          capturedByUid: TECH_A1,
+        })
+      );
+
+      // Second measurement with forged capturedByUid -> fails
       await assertFails(
-        techA1
-          .firestore()
-          .doc(`organisations/${ORG_A}/inspections/ins_bad_photo_state`)
-          .set(
-            buildValidInspectionPayload({
-              id: 'ins_bad_photo_state',
-              photoCount: 1,
-              photoSyncState: 'synced',
-              photoMetadata: [
-                {
-                  id: 'ph_1',
-                  caption: 'Inverter panel',
-                  mimeType: 'image/jpeg',
-                  capturedAt: '2026-11-28T10:15:00Z',
-                  storagePath: `organisations/${ORG_A}/inspections/ins_bad_photo_state/ph_1.jpg`,
-                  downloadUrl: '',
-                  uploadState: 'local_only',
-                },
-              ],
-              photoCaptions: ['Inverter panel'],
-              photoStoragePaths: [`organisations/${ORG_A}/inspections/ins_bad_photo_state/ph_1.jpg`],
-              photoDownloadUrls: [''],
-            })
-          )
+        techA1.firestore().doc(`${insPath}/measurements/m_01`).set({
+          label: 'AC Output Voltage',
+          value: '229.5',
+          unit: 'V',
+          point: 'AC breaker',
+          condition: 'Nominal',
+          capturedAt: '2026-11-28T10:16:00Z',
+          capturedByUid: SUP_A,
+        })
+      );
+
+      // Second measurement with valid attribution -> succeeds
+      await assertSucceeds(
+        techA1.firestore().doc(`${insPath}/measurements/m_01`).set({
+          label: 'AC Output Voltage',
+          value: '229.5',
+          unit: 'V',
+          point: 'AC breaker',
+          condition: 'Nominal',
+          capturedAt: '2026-11-28T10:16:00Z',
+          capturedByUid: TECH_A1,
+        })
+      );
+
+      // First photo uploaded with valid storagePath + https downloadUrl -> succeeds
+      await assertSucceeds(
+        techA1.firestore().doc(`${insPath}/photos/ph_1`).set({
+          id: 'ph_1',
+          caption: 'Inverter panel',
+          mimeType: 'image/jpeg',
+          capturedAt: '2026-11-28T10:15:00Z',
+          storagePath: `organisations/${ORG_A}/inspections/${insId}/ph_1.jpg`,
+          downloadUrl: 'https://firebasestorage.googleapis.com/v0/b/test/o/ph_1.jpg',
+          uploadState: 'uploaded',
+        })
+      );
+
+      // Second photo claiming uploaded without downloadUrl -> fails
+      await assertFails(
+        techA1.firestore().doc(`${insPath}/photos/ph_2`).set({
+          id: 'ph_2',
+          caption: 'Battery terminals',
+          mimeType: 'image/jpeg',
+          capturedAt: '2026-11-28T10:16:00Z',
+          storagePath: `organisations/${ORG_A}/inspections/${insId}/ph_2.jpg`,
+          downloadUrl: '',
+          uploadState: 'uploaded',
+        })
+      );
+
+      // Second photo with cross-inspection storagePath -> fails
+      await assertFails(
+        techA1.firestore().doc(`${insPath}/photos/ph_2`).set({
+          id: 'ph_2',
+          caption: 'Battery terminals',
+          mimeType: 'image/jpeg',
+          capturedAt: '2026-11-28T10:16:00Z',
+          storagePath: `organisations/${ORG_A}/inspections/other_ins/ph_2.jpg`,
+          downloadUrl: 'https://firebasestorage.googleapis.com/v0/b/test/o/ph_2.jpg',
+          uploadState: 'uploaded',
+        })
       );
     });
   });

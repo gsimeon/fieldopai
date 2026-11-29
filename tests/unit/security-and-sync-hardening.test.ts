@@ -161,24 +161,18 @@ describe('Security & Sync Hardening Invariants', () => {
     expect(equipmentSection).not.toContain('isDemoData');
   });
 
-  it('validates every structured measurement (with technician UID attribution) and canonical photoMetadata element with relational integrity in firestore.rules', () => {
+  it('validates every structured measurement (with technician UID attribution) and canonical photoMetadata element via subcollection rules in firestore.rules', () => {
     const rules = readFileSync(resolve(process.cwd(), 'firestore.rules'), 'utf8');
     expect(rules).toContain('function isIsoUtcTimestamp(ts)');
     expect(rules).toContain('function isValidPhotoStoragePath(path, orgId, inspectionId)');
     expect(rules).toContain('function isValidStructuredMeasurement(m, expectedUid)');
     expect(rules).toContain("m.value.matches('^-?[0-9]+(\\\\.[0-9]+)?$')");
-    expect(rules).toContain("m.capturedByUid == expectedUid");
-    expect(rules).toContain('function areValidStructuredMeasurements(items, expectedUid)');
+    expect(rules).toContain('m.capturedByUid == expectedUid');
     expect(rules).toContain('function isValidPhotoMetadataItem(p, orgId, inspectionId)');
-    expect(rules).toContain('function areValidPhotoMetadataList(items, orgId, inspectionId)');
-    expect(rules).toContain('function allPhotoMetadataUploaded(items)');
-    expect(rules).toContain('areValidStructuredMeasurements(data.structuredMeasurements, data.ownerId)');
-    expect(rules).toContain(
-      "(!('photoMetadata' in data) || (areValidPhotoMetadataList(data.photoMetadata, orgId, inspectionId) && data.photoMetadata.size() == data.photoCount))"
-    );
-    expect(rules).toContain(
-      "(data.photoSyncState != 'synced' || !('photoMetadata' in data) || allPhotoMetadataUploaded(data.photoMetadata))"
-    );
+    expect(rules).toContain('match /measurements/{measurementId}');
+    expect(rules).toContain('match /photos/{photoId}');
+    expect(rules).toContain('data.structuredMeasurements is list && data.structuredMeasurements.size() == 0');
+    expect(rules).toContain("(!('photoMetadata' in data) || (data.photoMetadata is list && data.photoMetadata.size() == 0))");
   });
 
   it('aligns server.ts Express JSON body limit with worst-case 3-image Base64 payload budget', () => {

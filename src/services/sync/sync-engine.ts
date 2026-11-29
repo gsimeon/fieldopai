@@ -448,6 +448,39 @@ export function mapFirestoreInspectionData(
   };
 }
 
+export function buildMeasurementDocId(index: number): string {
+  return `m_${String(Math.max(0, Math.floor(index))).padStart(2, '0')}`;
+}
+
+async function fetchInspectionSubcollections(
+  orgId: string,
+  inspectionId: string
+): Promise<{
+  measurements: NonNullable<InspectionRecord['structuredMeasurements']>;
+  photos: InspectionPhoto[];
+}> {
+  if (!db || !orgId || !inspectionId) {
+    return { measurements: [], photos: [] };
+  }
+  const [measSnap, photoSnap] = await Promise.all([
+    getDocs(collection(db, 'organisations', orgId, 'inspections', inspectionId, 'measurements')),
+    getDocs(collection(db, 'organisations', orgId, 'inspections', inspectionId, 'photos')),
+  ]);
+  const measurements = sanitizeStructuredMeasurements(
+    measSnap.docs
+      .slice()
+      .sort((a, b) => a.id.localeCompare(b.id))
+      .map((d) => d.data() as NonNullable<InspectionRecord['structuredMeasurements']>[number])
+  );
+  const photos = mapRemotePhotos({
+    photoMetadata: photoSnap.docs
+      .slice()
+      .sort((a, b) => a.id.localeCompare(b.id))
+      .map((d) => d.data()),
+  });
+  return { measurements, photos };
+}
+
 export async function fetchRemoteInspectionSnapshot(
   orgId: string,
   inspectionId: string
@@ -455,7 +488,14 @@ export async function fetchRemoteInspectionSnapshot(
   if (!db || !orgId || !inspectionId) return null;
   const snap = await getDoc(doc(db, 'organisations', orgId, 'inspections', inspectionId));
   if (!snap.exists()) return null;
-  return mapFirestoreInspectionData(snap.data() as Record<string, unknown>, inspectionId, orgId);
+  const base = mapFirestoreInspectionData(snap.data() as Record<string, unknown>, inspectionId, orgId);
+  const sub = await fetchInspectionSubcollections(orgId, inspectionId);
+  return {
+    ...base,
+    structuredMeasurements:
+      sub.measurements.length > 0 ? sub.measurements : base.structuredMeasurements,
+    photos: sub.photos.length > 0 ? sub.photos : base.photos,
+  };
 }
 
 export function buildDeterministicOrgId(uid: string): string {
@@ -787,12 +827,12 @@ async function syncInspectionToFirestore(
             errorCodes: clampString(rec.errorCodes, 200),
             observedSymptoms: clampString(rec.observedSymptoms, 2000),
             measurements: clampString(rec.measurements, 1000),
-            structuredMeasurements: validatedMeasurements,
+            structuredMeasurements: [],
             isDemoData: Boolean(existingData.isDemoData ?? rec.isDemoData),
             actionsPerformed: clampString(rec.actionsPerformed, 2000),
             additionalNotes: clampString(rec.additionalNotes, 2000),
             photoCount: initialPhotoMetadata.length,
-            photoMetadata: initialPhotoMetadata,
+            photoMetadata: [],
             photoCaptions: initialCaptions,
             photoStoragePaths: initialPaths,
             photoDownloadUrls: initialUrls,
@@ -806,6 +846,14 @@ async function syncInspectionToFirestore(
             lastInferenceSource: rec.lastInferenceSource,
             createdAt: existingData.createdAt,
             updatedAt: serverTimestamp(),
+          });
+          validatedMeasurements.forEach((m, idx) => {
+            const measRef = doc(db, 'organisations', targetOrgId, 'inspections', rec.id, 'measurements', buildMeasurementDocId(idx));
+            tx.set(measRef, m);
+          });
+          initialPhotoMetadata.forEach((p) => {
+            const photoRef = doc(db, 'organisations', targetOrgId, 'inspections', rec.id, 'photos', p.id);
+            tx.set(photoRef, p);
           });
           if (isNewlyApproved || (rec.status === 'under_review' && existingData.status !== 'under_review')) {
             const decision = isNewlyApproved ? 'approved' : 'under_review';
@@ -850,12 +898,12 @@ async function syncInspectionToFirestore(
           errorCodes: clampString(rec.errorCodes, 200),
           observedSymptoms: clampString(rec.observedSymptoms, 2000),
           measurements: clampString(rec.measurements, 1000),
-          structuredMeasurements: validatedMeasurements,
+          structuredMeasurements: [],
           isDemoData: Boolean(rec.isDemoData),
           actionsPerformed: clampString(rec.actionsPerformed, 2000),
           additionalNotes: clampString(rec.additionalNotes, 2000),
           photoCount: initialPhotoMetadata.length,
-          photoMetadata: initialPhotoMetadata,
+          photoMetadata: [],
           photoCaptions: initialCaptions,
           photoStoragePaths: initialPaths,
           photoDownloadUrls: initialUrls,
@@ -869,6 +917,14 @@ async function syncInspectionToFirestore(
           lastInferenceSource: rec.lastInferenceSource,
           createdAt: serverTimestamp(),
           updatedAt: serverTimestamp(),
+        });
+        validatedMeasurements.forEach((m, idx) => {
+          const measRef = doc(db, 'organisations', targetOrgId, 'inspections', rec.id, 'measurements', buildMeasurementDocId(idx));
+          tx.set(measRef, m);
+        });
+        initialPhotoMetadata.forEach((p) => {
+          const photoRef = doc(db, 'organisations', targetOrgId, 'inspections', rec.id, 'photos', p.id);
+          tx.set(photoRef, p);
         });
         return { ownerId: actorUid, version: 1 };
       });
@@ -894,13 +950,17 @@ async function syncInspectionToFirestore(
         const nextVer = remoteVer + 1;
         tx.update(docRef, {
           photoCount: finalPhotoMetadata.length,
-          photoMetadata: finalPhotoMetadata,
+          photoMetadata: [],
           photoCaptions,
           photoStoragePaths,
           photoDownloadUrls,
           photoSyncState,
           version: nextVer,
           updatedAt: serverTimestamp(),
+        });
+        finalPhotoMetadata.forEach((p) => {
+          const photoRef = doc(db, 'organisations', orgId, 'inspections', rec.id, 'photos', p.id);
+          tx.set(photoRef, p);
         });
         return nextVer;
       });
@@ -1305,10 +1365,14 @@ export async function pullRemoteRecordsForOrganisation(
       }
 
       const remoteSnapshot = mapFirestoreInspectionData(data, d.id, orgId);
+      const sub = await fetchInspectionSubcollections(orgId, d.id);
+      const resolvedMeasurements =
+        sub.measurements.length > 0 ? sub.measurements : remoteSnapshot.structuredMeasurements;
+      const resolvedPhotos = sub.photos.length > 0 ? sub.photos : remoteSnapshot.photos;
       const localPhotoById = new Map((existing?.photos ?? []).map((p) => [p.id, p]));
       const photos =
-        remoteSnapshot.photos.length > 0
-          ? remoteSnapshot.photos.map((rp) => {
+        resolvedPhotos.length > 0
+          ? resolvedPhotos.map((rp) => {
               const localMatch = localPhotoById.get(rp.id);
               return {
                 ...rp,
@@ -1342,7 +1406,7 @@ export async function pullRemoteRecordsForOrganisation(
         errorCodes: remoteSnapshot.errorCodes,
         observedSymptoms: remoteSnapshot.observedSymptoms,
         measurements: remoteSnapshot.measurements,
-        structuredMeasurements: remoteSnapshot.structuredMeasurements,
+        structuredMeasurements: resolvedMeasurements,
         isDemoData: remoteSnapshot.isDemoData,
         actionsPerformed: remoteSnapshot.actionsPerformed,
         additionalNotes: remoteSnapshot.additionalNotes,

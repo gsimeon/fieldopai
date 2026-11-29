@@ -117,7 +117,7 @@ service cloud.firestore {
         && path.matches('^organisations/' + orgId + '/inspections/' + inspectionId + '/[a-zA-Z0-9._\\-]+$');
     }
 
-    // Strict element-level validation for structured electrical measurements (all elements up to cap of 8)
+    // Strict element-level validation for structured electrical measurements (enforced per document in /measurements subcollection)
     // Enforces technician attribution: when capturedByUid is non-empty, it must match the inspection owner's UID.
     function isValidStructuredMeasurement(m, expectedUid) {
       return m is map
@@ -131,13 +131,7 @@ service cloud.firestore {
         && (!('capturedByUid' in m) || m.capturedByUid == '' || m.capturedByUid == expectedUid);
     }
 
-    function areValidStructuredMeasurements(items, expectedUid) {
-      return items is list
-        && items.size() <= 20
-        && (items.size() <= 0 || isValidStructuredMeasurement(items[0], expectedUid));
-    }
-
-    // Strict element-level validation for canonical photoMetadata objects (all elements up to cap of 8)
+    // Strict element-level validation for canonical photoMetadata objects (enforced per document in /photos subcollection)
     // Enforces orgId/inspectionId storagePath scoping and requires storagePath + https downloadUrl when uploaded.
     function isValidPhotoMetadataItem(p, orgId, inspectionId) {
       return p is map
@@ -152,19 +146,8 @@ service cloud.firestore {
         && (p.downloadUrl == '' ? p.uploadState != 'uploaded' : (p.downloadUrl is string && p.downloadUrl.matches('^https://.{1,992}$')));
     }
 
-    function areValidPhotoMetadataList(items, orgId, inspectionId) {
-      return items is list
-        && items.size() <= 20
-        && (items.size() <= 0 || isValidPhotoMetadataItem(items[0], orgId, inspectionId));
-    }
-
-    function allPhotoMetadataUploaded(items) {
-      return items is list
-        && (items.size() <= 0 || items[0].uploadState == 'uploaded');
-    }
-
     // Validation Blueprint: Inspection
-    function isValidInspection(data, orgId, inspectionId) {
+    function isValidInspection(data) {
       return data.keys().hasOnly([
           'id', 'reference', 'orgId', 'ownerId', 'orgName', 'customerName', 'siteName',
           'siteLocation', 'inspectionDate', 'assignedTechnician', 'equipmentId', 'equipmentCategory',
@@ -196,17 +179,16 @@ service cloud.firestore {
         && data.errorCodes is string
         && data.observedSymptoms is string
         && data.measurements is string
-        && areValidStructuredMeasurements(data.structuredMeasurements, data.ownerId)
+        && data.structuredMeasurements is list && data.structuredMeasurements.size() == 0
         && data.isDemoData is bool
-        && data.actionsPerformed is string
-        && data.additionalNotes is string
+        && data.actionsPerformed is string && data.actionsPerformed.size() <= 2000
+        && data.additionalNotes is string && data.additionalNotes.size() <= 2000
         && data.photoCount is int && data.photoCount >= 0 && data.photoCount <= 20
-        && (!('photoMetadata' in data) || (areValidPhotoMetadataList(data.photoMetadata, orgId, inspectionId) && data.photoMetadata.size() == data.photoCount))
+        && (!('photoMetadata' in data) || (data.photoMetadata is list && data.photoMetadata.size() == 0))
         && data.photoCaptions is list && data.photoCaptions.size() <= 20
         && data.photoStoragePaths is list && data.photoStoragePaths.size() <= 20
         && data.photoDownloadUrls is list && data.photoDownloadUrls.size() <= 20
         && data.photoSyncState in ['none', 'pending', 'metadata_pending', 'synced', 'failed']
-        && (data.photoSyncState != 'synced' || !('photoMetadata' in data) || allPhotoMetadataUploaded(data.photoMetadata))
         && data.status in ['draft', 'submitted', 'under_review', 'approved']
         && data.version is int && data.version >= 1 && data.version <= 100000
         && data.aiSummary is string && data.aiSummary.size() <= 4000
@@ -444,7 +426,7 @@ service cloud.firestore {
           && (resource.data.ownerId == request.auth.uid || isOrgSupervisor(orgId));
         allow create: if isOrgMember(orgId)
           && isValidId(inspectionId)
-          && isValidInspection(incoming(), orgId, inspectionId)
+          && isValidInspection(incoming())
           && incoming().id == inspectionId
           && incoming().orgId == orgId
           && incoming().ownerId == request.auth.uid
@@ -457,7 +439,7 @@ service cloud.firestore {
           && incoming().updatedAt == request.time;
         allow update: if isOrgMember(orgId)
           && isValidId(inspectionId)
-          && isValidInspection(incoming(), orgId, inspectionId)
+          && isValidInspection(incoming())
           && incoming().isDemoData == existing().isDemoData
           && (incoming().equipmentId == existing().equipmentId || exists(/databases/$(database)/documents/organisations/$(orgId)/equipment/$(incoming().equipmentId)))
           && incoming().version == existing().version + 1
@@ -506,6 +488,39 @@ service cloud.firestore {
             && request.resource.data.note is string && request.resource.data.note.size() <= 1000
             && request.resource.data.createdAt == request.time;
           allow update, delete: if false;
+        }
+
+        // Subcollection: measurements (Every measurement independently validated)
+        match /measurements/{measurementId} {
+          allow get, list: if isOrgMember(orgId)
+            && isValidId(inspectionId)
+            && (get(/databases/$(database)/documents/organisations/$(orgId)/inspections/$(inspectionId)).data.ownerId == request.auth.uid || hasSupervisorRole(orgId));
+          allow create, update: if isOrgMember(orgId)
+            && isValidId(inspectionId)
+            && isValidId(measurementId)
+            && getAfter(/databases/$(database)/documents/organisations/$(orgId)/inspections/$(inspectionId)).data.ownerId == request.auth.uid
+            && getAfter(/databases/$(database)/documents/organisations/$(orgId)/inspections/$(inspectionId)).data.status != 'approved'
+            && isValidStructuredMeasurement(incoming(), request.auth.uid);
+          allow delete: if isOrgMember(orgId)
+            && isValidId(inspectionId)
+            && isValidId(measurementId)
+            && get(/databases/$(database)/documents/organisations/$(orgId)/inspections/$(inspectionId)).data.ownerId == request.auth.uid
+            && get(/databases/$(database)/documents/organisations/$(orgId)/inspections/$(inspectionId)).data.status == 'draft';
+        }
+
+        // Subcollection: photos (Every photo metadata item independently validated)
+        match /photos/{photoId} {
+          allow get, list: if isOrgMember(orgId)
+            && isValidId(inspectionId)
+            && (get(/databases/$(database)/documents/organisations/$(orgId)/inspections/$(inspectionId)).data.ownerId == request.auth.uid || hasSupervisorRole(orgId));
+          allow create, update: if isOrgMember(orgId)
+            && isValidId(inspectionId)
+            && isValidId(photoId)
+            && getAfter(/databases/$(database)/documents/organisations/$(orgId)/inspections/$(inspectionId)).data.ownerId == request.auth.uid
+            && getAfter(/databases/$(database)/documents/organisations/$(orgId)/inspections/$(inspectionId)).data.status != 'approved'
+            && isValidPhotoMetadataItem(incoming(), orgId, inspectionId)
+            && incoming().id == photoId;
+          allow delete: if isOrgSupervisor(orgId) && isValidId(inspectionId) && isValidId(photoId);
         }
       }
 
