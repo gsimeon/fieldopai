@@ -504,8 +504,8 @@ service cloud.firestore {
           allow delete: if isOrgMember(orgId)
             && isValidId(inspectionId)
             && isValidId(measurementId)
-            && get(/databases/$(database)/documents/organisations/$(orgId)/inspections/$(inspectionId)).data.ownerId == request.auth.uid
-            && get(/databases/$(database)/documents/organisations/$(orgId)/inspections/$(inspectionId)).data.status == 'draft';
+            && get(/databases/$(database)/documents/organisations/$(orgId)/inspections/$(inspectionId)).data.status != 'approved'
+            && (get(/databases/$(database)/documents/organisations/$(orgId)/inspections/$(inspectionId)).data.ownerId == request.auth.uid || hasSupervisorRole(orgId));
         }
 
         // Subcollection: photos (Every photo metadata item independently validated)
@@ -520,7 +520,16 @@ service cloud.firestore {
             && getAfter(/databases/$(database)/documents/organisations/$(orgId)/inspections/$(inspectionId)).data.status != 'approved'
             && isValidPhotoMetadataItem(incoming(), orgId, inspectionId)
             && incoming().id == photoId;
-          allow delete: if isOrgSupervisor(orgId) && isValidId(inspectionId) && isValidId(photoId);
+          allow delete: if isOrgMember(orgId)
+            && isValidId(inspectionId)
+            && isValidId(photoId)
+            && (
+              hasSupervisorRole(orgId)
+              || (
+                get(/databases/$(database)/documents/organisations/$(orgId)/inspections/$(inspectionId)).data.ownerId == request.auth.uid
+                && get(/databases/$(database)/documents/organisations/$(orgId)/inspections/$(inspectionId)).data.status != 'approved'
+              )
+            );
         }
       }
 

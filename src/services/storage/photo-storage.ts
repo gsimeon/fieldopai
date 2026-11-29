@@ -1,4 +1,4 @@
-import { getDownloadURL, ref, uploadBytes, uploadString } from 'firebase/storage';
+import { getDownloadURL, getMetadata, ref, uploadBytes, uploadString } from 'firebase/storage';
 import { storage } from '../firebase/client';
 import type {
   InspectionPhoto,
@@ -115,4 +115,49 @@ export async function uploadInspectionPhotosToStorage(
     uploadedCount,
     failedCount,
   };
+}
+
+/**
+ * Verifies that every photo marked `uploaded` actually has a corresponding object in Firebase Storage.
+ * If an object is missing or unreachable, downgrades that photo to `failed` so `synced` is never claimed falsely.
+ */
+export async function verifyPhotoStorageObjects<
+  T extends Pick<InspectionPhoto, 'id' | 'storagePath' | 'downloadUrl' | 'uploadState'>,
+>(
+  photos: T[],
+  checkExists: (storagePath: string) => Promise<boolean> = async (storagePath) => {
+    await getMetadata(ref(storage, storagePath));
+    return true;
+  }
+): Promise<{ photos: T[]; downgradedCount: number }> {
+  if (!photos || photos.length === 0) {
+    return { photos: [], downgradedCount: 0 };
+  }
+  let downgradedCount = 0;
+  const verified: T[] = [];
+  for (const photo of photos) {
+    if (photo.uploadState !== 'uploaded' || !photo.storagePath) {
+      verified.push(photo);
+      continue;
+    }
+    try {
+      const exists = await checkExists(photo.storagePath);
+      if (exists) {
+        verified.push(photo);
+      } else {
+        downgradedCount += 1;
+        verified.push({
+          ...photo,
+          uploadState: 'failed',
+        });
+      }
+    } catch {
+      downgradedCount += 1;
+      verified.push({
+        ...photo,
+        uploadState: 'failed',
+      });
+    }
+  }
+  return { photos: verified, downgradedCount };
 }

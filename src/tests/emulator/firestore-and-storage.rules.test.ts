@@ -723,6 +723,46 @@ describe('Firebase Emulator Security Rules — RBAC, Inspection Ownership & Stor
           uploadState: 'uploaded',
         })
       );
+
+      // Second valid photo -> succeeds
+      await assertSucceeds(
+        techA1.firestore().doc(`${insPath}/photos/ph_2`).set({
+          id: 'ph_2',
+          caption: 'Battery terminals',
+          mimeType: 'image/jpeg',
+          capturedAt: '2026-11-28T10:16:00Z',
+          storagePath: `organisations/${ORG_A}/inspections/${insId}/ph_2.jpg`,
+          downloadUrl: 'https://firebasestorage.googleapis.com/v0/b/test/o/ph_2.jpg',
+          uploadState: 'uploaded',
+        })
+      );
+
+      // Owner can delete measurement/photo on non-approved inspection; peer tech cannot
+      const techA2 = testEnv.authenticatedContext(TECH_A2, { email_verified: true });
+      await assertFails(techA2.firestore().doc(`${insPath}/measurements/m_01`).delete());
+      await assertFails(techA2.firestore().doc(`${insPath}/photos/ph_2`).delete());
+      await assertSucceeds(techA1.firestore().doc(`${insPath}/measurements/m_01`).delete());
+      await assertSucceeds(techA1.firestore().doc(`${insPath}/photos/ph_2`).delete());
+
+      // Supervisor can approve inspection with existing child measurements/photos without touching child docs
+      const supA = testEnv.authenticatedContext(SUP_A, { email_verified: true });
+      await assertSucceeds(
+        supA.firestore().doc(insPath).update({
+          status: 'approved',
+          approvedByUid: SUP_A,
+          approvedAt: firebase.firestore.FieldValue.serverTimestamp(),
+          reviewNote: 'Approved with existing subcollection evidence.',
+          version: 2,
+          updatedAt: firebase.firestore.FieldValue.serverTimestamp(),
+        })
+      );
+
+      // Once approved, technician cannot edit or delete remaining measurement/photo docs
+      await assertFails(
+        techA1.firestore().doc(`${insPath}/measurements/m_00`).update({ value: '50.0' })
+      );
+      await assertFails(techA1.firestore().doc(`${insPath}/measurements/m_00`).delete());
+      await assertFails(techA1.firestore().doc(`${insPath}/photos/ph_1`).delete());
     });
   });
 

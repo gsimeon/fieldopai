@@ -13,7 +13,11 @@ import {
 } from 'firebase/firestore';
 import { auth, db, handleFirestoreError, OperationType } from '../firebase/client';
 import { localStore, setMetaValue } from '../storage/indexeddb';
-import { computePhotoSyncState, uploadInspectionPhotosToStorage } from '../storage/photo-storage';
+import {
+  computePhotoSyncState,
+  uploadInspectionPhotosToStorage,
+  verifyPhotoStorageObjects,
+} from '../storage/photo-storage';
 import { clampString } from '../ai/ai-schemas';
 import type {
   EquipmentRecord,
@@ -633,6 +637,7 @@ export interface InspectionSyncLifecycleDeps {
     initialPhotoSyncState: InspectionRecord['photoSyncState'];
   }) => Promise<{ ownerId: string; version: number }>;
   uploadPhotos: typeof uploadInspectionPhotosToStorage;
+  verifyPhotos?: typeof verifyPhotoStorageObjects;
   commitPhotoMetadata: (params: {
     record: InspectionRecord;
     orgId: string;
@@ -682,16 +687,42 @@ export async function executeInspectionSyncLifecycle(
     initialPhotoSyncState,
   });
 
+  // Supervisor review/approval updates only touch supervisor-permitted parent fields and must not
+  // upload or rewrite technician-owned photo/measurement subcollections.
+  const isSupervisorReviewUpdate = txResult.ownerId !== uid;
+  if (isSupervisorReviewUpdate) {
+    const updatedRecord: InspectionRecord = {
+      ...record,
+      orgId,
+      ownerId: txResult.ownerId,
+      version: txResult.version,
+      syncState: 'synced',
+      syncError: undefined,
+    };
+    await lifecycleDeps.saveLocalInspection(updatedRecord);
+    return {
+      updatedRecord,
+      photosUploaded: 0,
+      photosFailed: 0,
+    };
+  }
+
   // Step 2: Upload pending local photos to Firebase Storage now that the inspection doc exists
   const photoUploadOutcome = await lifecycleDeps.uploadPhotos(orgId, record.id, record.photos);
-  const updatedPhotos = photoUploadOutcome.photos;
+  let updatedPhotos = photoUploadOutcome.photos;
+  let downgradedCount = 0;
+  if (lifecycleDeps.verifyPhotos && updatedPhotos.some((p) => p.uploadState === 'uploaded')) {
+    const verified = await lifecycleDeps.verifyPhotos(updatedPhotos);
+    updatedPhotos = verified.photos;
+    downgradedCount = verified.downgradedCount;
+  }
   const finalPhotoMetadata = serializePhotoMetadata(updatedPhotos, photoScope);
   const photoSyncState = computePhotoSyncState(finalPhotoMetadata);
   let finalVersion = txResult.version;
 
   // Step 3: Commit updated photo metadata if Step 2 changed any photo upload state or produced failures
   const needsMetadataCommit =
-    photoUploadOutcome.uploadedCount > 0 || photoUploadOutcome.failedCount > 0;
+    photoUploadOutcome.uploadedCount > 0 || photoUploadOutcome.failedCount > 0 || downgradedCount > 0;
 
   if (needsMetadataCommit) {
     try {
@@ -726,11 +757,12 @@ export async function executeInspectionSyncLifecycle(
     }
   }
 
-  if (photoUploadOutcome.failedCount > 0 || (photoSyncState !== 'none' && photoSyncState !== 'synced')) {
+  if (photoUploadOutcome.failedCount > 0 || downgradedCount > 0 || (photoSyncState !== 'none' && photoSyncState !== 'synced')) {
     // Persist uploaded/failed photo states locally, then fail the queue item so remaining photos retry
+    const failedTotal = photoUploadOutcome.failedCount + downgradedCount;
     const errMsg =
-      photoUploadOutcome.failedCount > 0
-        ? `${photoUploadOutcome.failedCount} photograph(s) failed to upload to Storage.`
+      failedTotal > 0
+        ? `${failedTotal} photograph(s) failed to upload or verify in Storage.`
         : 'Photographs are still pending cloud upload confirmation.';
     const partialErr = new Error(errMsg);
     const partialRecord: InspectionRecord = {
@@ -787,6 +819,12 @@ async function syncInspectionToFirestore(
       const initialCaptions = initialPhotoMetadata.map((p) => p.caption);
       const initialPaths = initialPhotoMetadata.map((p) => p.storagePath);
       const initialUrls = initialPhotoMetadata.map((p) => p.downloadUrl);
+      const [existingMeasSnap, existingPhotoSnap] = await Promise.all([
+        getDocs(collection(db, 'organisations', targetOrgId, 'inspections', rec.id, 'measurements')),
+        getDocs(collection(db, 'organisations', targetOrgId, 'inspections', rec.id, 'photos')),
+      ]);
+      const currentMeasIds = new Set(validatedMeasurements.map((_, idx) => buildMeasurementDocId(idx)));
+      const currentPhotoIds = new Set(initialPhotoMetadata.map((p) => p.id));
 
       return runTransaction(db, async (tx) => {
         const existingSnap = await tx.get(docRef);
@@ -797,6 +835,7 @@ async function syncInspectionToFirestore(
           const remoteVersion = Number(existingData.version || 1);
           assertVersionMatch('inspection', rec.id, localVersion, remoteVersion);
           const nextVersion = remoteVersion + 1;
+          const existingOwnerId = String(existingData.ownerId || actorUid);
           const isNewlyApproved = rec.status === 'approved' && existingData.status !== 'approved';
           const nextApprovedByUid = isNewlyApproved
             ? actorUid
@@ -804,57 +843,82 @@ async function syncInspectionToFirestore(
           const nextApprovedAt = isNewlyApproved
             ? serverTimestamp()
             : (existingData.approvedAt ?? null);
-          tx.set(docRef, {
-            id: rec.id,
-            reference: clampString(rec.reference, 32) || 'INS-000',
-            orgId: existingData.orgId || targetOrgId,
-            ownerId: existingData.ownerId || actorUid,
-            orgName: clampString(rec.orgName || 'Helios Grid Services Nigeria', 120),
-            customerName: clampString(rec.customerName || 'Unknown Customer', 120),
-            siteName: clampString(rec.siteName || 'Unnamed Site', 120),
-            siteLocation: clampString(rec.siteLocation, 200),
-            inspectionDate: clampString(rec.inspectionDate, 32),
-            assignedTechnician: clampString(rec.assignedTechnician, 120),
-            equipmentId: (rec.equipmentId || '').trim(),
-            equipmentCategory: rec.equipmentCategory,
-            manufacturer: clampString(rec.manufacturer, 100),
-            model: clampString(rec.model, 100),
-            serialNumber: clampString(rec.serialNumber, 100),
-            installationDate: clampString(rec.installationDate, 32),
-            problemDescription: clampString(rec.problemDescription || 'No description provided', 2000),
-            dateFirstObserved: clampString(rec.dateFirstObserved, 32),
-            operatingConditions: clampString(rec.operatingConditions, 500),
-            errorCodes: clampString(rec.errorCodes, 200),
-            observedSymptoms: clampString(rec.observedSymptoms, 2000),
-            measurements: clampString(rec.measurements, 1000),
-            structuredMeasurements: [],
-            isDemoData: Boolean(existingData.isDemoData ?? rec.isDemoData),
-            actionsPerformed: clampString(rec.actionsPerformed, 2000),
-            additionalNotes: clampString(rec.additionalNotes, 2000),
-            photoCount: initialPhotoMetadata.length,
-            photoMetadata: [],
-            photoCaptions: initialCaptions,
-            photoStoragePaths: initialPaths,
-            photoDownloadUrls: initialUrls,
-            photoSyncState: initialPhotoSyncState,
-            status: rec.status,
-            approvedByUid: nextApprovedByUid,
-            approvedAt: nextApprovedAt,
-            reviewNote: clampString(rec.reviewNote || existingData.reviewNote || '', 1000),
-            version: nextVersion,
-            aiSummary: clampString(rec.aiSummary, 4000),
-            lastInferenceSource: rec.lastInferenceSource,
-            createdAt: existingData.createdAt,
-            updatedAt: serverTimestamp(),
-          });
-          validatedMeasurements.forEach((m, idx) => {
-            const measRef = doc(db, 'organisations', targetOrgId, 'inspections', rec.id, 'measurements', buildMeasurementDocId(idx));
-            tx.set(measRef, m);
-          });
-          initialPhotoMetadata.forEach((p) => {
-            const photoRef = doc(db, 'organisations', targetOrgId, 'inspections', rec.id, 'photos', p.id);
-            tx.set(photoRef, p);
-          });
+
+          if (existingOwnerId !== actorUid) {
+            // Supervisor review/approval path: update ONLY supervisor-permitted parent fields
+            // and never rewrite technician-owned /measurements or /photos subcollections.
+            tx.update(docRef, {
+              equipmentId: (rec.equipmentId || '').trim(),
+              status: rec.status,
+              approvedByUid: nextApprovedByUid,
+              approvedAt: nextApprovedAt,
+              reviewNote: clampString(rec.reviewNote || existingData.reviewNote || '', 1000),
+              version: nextVersion,
+              updatedAt: serverTimestamp(),
+            });
+          } else {
+            tx.set(docRef, {
+              id: rec.id,
+              reference: clampString(rec.reference, 32) || 'INS-000',
+              orgId: existingData.orgId || targetOrgId,
+              ownerId: existingOwnerId,
+              orgName: clampString(rec.orgName || 'Helios Grid Services Nigeria', 120),
+              customerName: clampString(rec.customerName || 'Unknown Customer', 120),
+              siteName: clampString(rec.siteName || 'Unnamed Site', 120),
+              siteLocation: clampString(rec.siteLocation, 200),
+              inspectionDate: clampString(rec.inspectionDate, 32),
+              assignedTechnician: clampString(rec.assignedTechnician, 120),
+              equipmentId: (rec.equipmentId || '').trim(),
+              equipmentCategory: rec.equipmentCategory,
+              manufacturer: clampString(rec.manufacturer, 100),
+              model: clampString(rec.model, 100),
+              serialNumber: clampString(rec.serialNumber, 100),
+              installationDate: clampString(rec.installationDate, 32),
+              problemDescription: clampString(rec.problemDescription || 'No description provided', 2000),
+              dateFirstObserved: clampString(rec.dateFirstObserved, 32),
+              operatingConditions: clampString(rec.operatingConditions, 500),
+              errorCodes: clampString(rec.errorCodes, 200),
+              observedSymptoms: clampString(rec.observedSymptoms, 2000),
+              measurements: clampString(rec.measurements, 1000),
+              structuredMeasurements: [],
+              isDemoData: Boolean(existingData.isDemoData ?? rec.isDemoData),
+              actionsPerformed: clampString(rec.actionsPerformed, 2000),
+              additionalNotes: clampString(rec.additionalNotes, 2000),
+              photoCount: initialPhotoMetadata.length,
+              photoMetadata: [],
+              photoCaptions: initialCaptions,
+              photoStoragePaths: initialPaths,
+              photoDownloadUrls: initialUrls,
+              photoSyncState: initialPhotoSyncState,
+              status: rec.status,
+              approvedByUid: nextApprovedByUid,
+              approvedAt: nextApprovedAt,
+              reviewNote: clampString(rec.reviewNote || existingData.reviewNote || '', 1000),
+              version: nextVersion,
+              aiSummary: clampString(rec.aiSummary, 4000),
+              lastInferenceSource: rec.lastInferenceSource,
+              createdAt: existingData.createdAt,
+              updatedAt: serverTimestamp(),
+            });
+            validatedMeasurements.forEach((m, idx) => {
+              const measRef = doc(db, 'organisations', targetOrgId, 'inspections', rec.id, 'measurements', buildMeasurementDocId(idx));
+              tx.set(measRef, m);
+            });
+            existingMeasSnap.docs.forEach((d) => {
+              if (!currentMeasIds.has(d.id)) {
+                tx.delete(d.ref);
+              }
+            });
+            initialPhotoMetadata.forEach((p) => {
+              const photoRef = doc(db, 'organisations', targetOrgId, 'inspections', rec.id, 'photos', p.id);
+              tx.set(photoRef, p);
+            });
+            existingPhotoSnap.docs.forEach((d) => {
+              if (!currentPhotoIds.has(d.id)) {
+                tx.delete(d.ref);
+              }
+            });
+          }
           if (isNewlyApproved || (rec.status === 'under_review' && existingData.status !== 'under_review')) {
             const decision = isNewlyApproved ? 'approved' : 'under_review';
             const eventId = buildApprovalEventId(nextVersion, decision);
@@ -930,6 +994,7 @@ async function syncInspectionToFirestore(
       });
     },
     uploadPhotos: uploadInspectionPhotosToStorage,
+    verifyPhotos: verifyPhotoStorageObjects,
     commitPhotoMetadata: async ({
       record: rec,
       expectedVersion,
@@ -939,6 +1004,10 @@ async function syncInspectionToFirestore(
       const photoCaptions = finalPhotoMetadata.map((p) => p.caption);
       const photoStoragePaths = finalPhotoMetadata.map((p) => p.storagePath);
       const photoDownloadUrls = finalPhotoMetadata.map((p) => p.downloadUrl);
+      const existingPhotoSnap = await getDocs(
+        collection(db, 'organisations', orgId, 'inspections', rec.id, 'photos')
+      );
+      const currentPhotoIds = new Set(finalPhotoMetadata.map((p) => p.id));
 
       return runTransaction(db, async (tx) => {
         const snap = await tx.get(docRef);
@@ -961,6 +1030,11 @@ async function syncInspectionToFirestore(
         finalPhotoMetadata.forEach((p) => {
           const photoRef = doc(db, 'organisations', orgId, 'inspections', rec.id, 'photos', p.id);
           tx.set(photoRef, p);
+        });
+        existingPhotoSnap.docs.forEach((d) => {
+          if (!currentPhotoIds.has(d.id)) {
+            tx.delete(d.ref);
+          }
         });
         return nextVer;
       });

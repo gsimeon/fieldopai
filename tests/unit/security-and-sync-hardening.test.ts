@@ -277,6 +277,134 @@ describe('Security & Sync Hardening Invariants', () => {
 
     expect(missing).toEqual([]);
   });
+
+  it('skips photo uploads and metadata rewrites during supervisor approval lifecycle', async () => {
+    const { executeInspectionSyncLifecycle } = await import('../../src/services/sync/sync-engine');
+    let uploadCalled = false;
+    let commitMetaCalled = false;
+    let savedRecord: Record<string, unknown> | null = null;
+
+    const result = await executeInspectionSyncLifecycle(
+      {
+        id: 'ins_sup_approve_1',
+        reference: 'INS-2026-0099',
+        orgId: 'org_alpha',
+        accountScope: 'uid_sup_alpha',
+        createdByUid: 'uid_tech_alpha_1',
+        ownerId: 'uid_tech_alpha_1',
+        orgName: 'Alpha Solar Services',
+        customerName: 'Lekki Hub',
+        siteName: 'Block B',
+        siteLocation: 'Lagos',
+        inspectionDate: '2026-11-29',
+        assignedTechnician: 'Chinedu',
+        equipmentId: 'eq_inv_001',
+        equipmentCategory: 'Inverter',
+        manufacturer: 'SolarEdge',
+        model: 'SE10K',
+        serialNumber: 'SE-123',
+        installationDate: '2024-01-01',
+        problemDescription: 'Undervoltage trip',
+        dateFirstObserved: '2026-11-28',
+        operatingConditions: 'Load',
+        errorCodes: 'F04',
+        observedSymptoms: 'Click',
+        measurements: '',
+        structuredMeasurements: [
+          {
+            label: 'Battery Voltage',
+            value: '49.4',
+            unit: 'V',
+            point: 'DC bus',
+            condition: 'Load',
+            capturedAt: '2026-11-28T10:15:00Z',
+            capturedByUid: 'uid_tech_alpha_1',
+          },
+        ],
+        actionsPerformed: '',
+        additionalNotes: '',
+        photos: [
+          {
+            id: 'ph_1',
+            dataUrl: '',
+            mimeType: 'image/jpeg',
+            caption: 'Panel',
+            capturedAt: '2026-11-28T10:15:00Z',
+            uploadState: 'uploaded',
+            storagePath: 'organisations/org_alpha/inspections/ins_sup_approve_1/ph_1.jpg',
+            downloadUrl: 'https://firebasestorage.googleapis.com/v0/b/test/o/ph_1.jpg',
+          },
+        ],
+        photoSyncState: 'synced',
+        status: 'approved',
+        aiResults: [],
+        aiSummary: '',
+        lastInferenceSource: 'NONE',
+        reviewNote: 'Approved',
+        version: 1,
+        syncState: 'pending_sync',
+        createdAt: '2026-11-28T10:00:00Z',
+        updatedAt: '2026-11-29T10:00:00Z',
+      },
+      'uid_sup_alpha',
+      'org_alpha',
+      {
+        commitInspectionDoc: async () => ({ ownerId: 'uid_tech_alpha_1', version: 2 }),
+        uploadPhotos: async () => {
+          uploadCalled = true;
+          return { photos: [], photoSyncState: 'none', uploadedCount: 0, failedCount: 0 };
+        },
+        commitPhotoMetadata: async () => {
+          commitMetaCalled = true;
+          return 3;
+        },
+        saveLocalInspection: async (rec) => {
+          savedRecord = rec as unknown as Record<string, unknown>;
+        },
+      }
+    );
+
+    expect(uploadCalled).toBe(false);
+    expect(commitMetaCalled).toBe(false);
+    expect(result.updatedRecord.version).toBe(2);
+    expect(result.updatedRecord.ownerId).toBe('uid_tech_alpha_1');
+    expect(result.updatedRecord.syncState).toBe('synced');
+    expect(savedRecord).not.toBeNull();
+  });
+
+  it('downgrades photo uploadState to failed when Storage object verification fails', async () => {
+    const { verifyPhotoStorageObjects, computePhotoSyncState } = await import(
+      '../../src/services/storage/photo-storage'
+    );
+    const verified = await verifyPhotoStorageObjects(
+      [
+        {
+          id: 'ph_ok',
+          caption: 'OK photo',
+          mimeType: 'image/jpeg' as const,
+          capturedAt: '2026-11-28T10:15:00Z',
+          storagePath: 'organisations/org_alpha/inspections/ins_1/ph_ok.jpg',
+          downloadUrl: 'https://firebasestorage.googleapis.com/v0/b/test/o/ph_ok.jpg',
+          uploadState: 'uploaded' as const,
+        },
+        {
+          id: 'ph_missing',
+          caption: 'Missing photo',
+          mimeType: 'image/jpeg' as const,
+          capturedAt: '2026-11-28T10:15:00Z',
+          storagePath: 'organisations/org_alpha/inspections/ins_1/ph_missing.jpg',
+          downloadUrl: 'https://firebasestorage.googleapis.com/v0/b/test/o/ph_missing.jpg',
+          uploadState: 'uploaded' as const,
+        },
+      ],
+      async (path) => path.endsWith('ph_ok.jpg')
+    );
+
+    expect(verified.downgradedCount).toBe(1);
+    expect(verified.photos[0].uploadState).toBe('uploaded');
+    expect(verified.photos[1].uploadState).toBe('failed');
+    expect(computePhotoSyncState(verified.photos)).toBe('failed');
+  });
 });
 
 
