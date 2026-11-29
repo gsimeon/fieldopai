@@ -266,7 +266,10 @@ export function InspectionDetailView({
       equipmentSummary: `${inspection.equipmentCategory}: ${inspection.manufacturer} ${inspection.model}${inspection.serialNumber ? ` (S/N ${inspection.serialNumber})` : ''}`,
       reportedFault: latest?.output.summary || inspection.problemDescription,
       assignedTechnician: inspection.assignedTechnician,
-      priority: latest?.output.priorityAssessment || 'Medium',
+      priority:
+        latest?.output.priorityAssessment && latest.output.priorityAssessment !== 'Unclassified'
+          ? latest.output.priorityAssessment
+          : 'Medium',
       status: 'Submitted',
       recommendedSteps: latest
         ? latest.output.inspectionChecklist.map((s, idx) => `${idx + 1}. ${s}`).join('\n')

@@ -405,6 +405,74 @@ describe('Security & Sync Hardening Invariants', () => {
     expect(verified.photos[1].uploadState).toBe('failed');
     expect(computePhotoSyncState(verified.photos)).toBe('failed');
   });
+
+  it('enqueues failed Storage photo deletions for durable retry and drains them in processOfflineSyncQueue', async () => {
+    const { cleanupPrunedStoragePaths, processOfflineSyncQueue } = await import(
+      '../../src/services/sync/sync-engine'
+    );
+    const queue: Array<import('../../src/types/fieldops').SyncQueueItem> = [];
+    const stalePath = 'organisations/org_alpha/inspections/ins_1/ph_stale.jpg';
+
+    const cleanupRes = await cleanupPrunedStoragePaths(
+      [stalePath],
+      'org_alpha',
+      'uid_tech_alpha_1',
+      async () => {
+        throw new Error('Network timeout deleting Storage object');
+      },
+      async (item) => {
+        queue.push(item);
+      }
+    );
+
+    expect(cleanupRes.deletedCount).toBe(0);
+    expect(cleanupRes.queuedForRetryCount).toBe(1);
+    expect(queue).toHaveLength(1);
+    expect(queue[0].entityType).toBe('storage_photo');
+    expect(queue[0].operation).toBe('delete');
+    expect(queue[0].storagePath).toBe(stalePath);
+
+    const deletedPaths: string[] = [];
+    const summary = await processOfflineSyncQueue(true, 'org_alpha', {
+      getCurrentUser: () => ({ uid: 'uid_tech_alpha_1' }),
+      store: {
+        getSyncQueue: async () => [...queue],
+        getInspections: async () => [],
+        getWorkOrders: async () => [],
+        getEquipment: async () => [],
+        getInferenceLogs: async () => [],
+        saveInspection: async () => {},
+        saveWorkOrder: async () => {},
+        saveEquipment: async () => {},
+        saveInferenceLog: async () => {},
+        enqueueSync: async () => {},
+        removeSyncItem: async (id) => {
+          const idx = queue.findIndex((q) => q.id === id);
+          if (idx >= 0) queue.splice(idx, 1);
+        },
+      },
+      setLastSyncedAt: async () => {},
+      deleteStoragePhoto: async (path) => {
+        deletedPaths.push(path);
+      },
+    });
+
+    expect(summary.syncedCount).toBe(1);
+    expect(deletedPaths).toEqual([stalePath]);
+    expect(queue).toHaveLength(0);
+  });
+
+  it('preserves Unclassified priority in validateAndNormalizeAIOutput without manufacturing Medium', async () => {
+    const { validateAndNormalizeAIOutput } = await import('../../src/services/ai/ai-schemas');
+    const normalized = validateAndNormalizeAIOutput({
+      summary: '[Unstructured On-Device Output] Check DC isolator.',
+      equipmentClassification: 'Unstructured On-Device Note (Structured Output Unavailable)',
+      priorityAssessment: 'Unclassified',
+      potentialFaultCategories: [],
+      missingInformation: [],
+    });
+    expect(normalized.priorityAssessment).toBe('Unclassified');
+  });
 });
 
 

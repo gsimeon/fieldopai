@@ -56,7 +56,7 @@ export type AITaskType =
 export interface StructuredAIOutput {
   summary: string;
   equipmentClassification: string;
-  priorityAssessment: WorkOrderPriority;
+  priorityAssessment: WorkOrderPriority | 'Unclassified';
   potentialFaultCategories: string[];
   missingInformation: string[];
   inspectionChecklist: string[];
@@ -278,10 +278,11 @@ export interface SyncQueueItem {
   id: string;
   orgId: string;
   accountScope: string;
-  entityType: 'inspection' | 'work_order' | 'equipment' | 'inference_log';
+  entityType: 'inspection' | 'work_order' | 'equipment' | 'inference_log' | 'storage_photo';
   entityId: string;
   reference: string;
-  operation: 'upsert';
+  operation: 'upsert' | 'delete';
+  storagePath?: string;
   attempts: number;
   lastError?: string;
   queuedAt: string;

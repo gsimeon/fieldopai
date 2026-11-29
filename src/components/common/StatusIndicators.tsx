@@ -234,12 +234,13 @@ export function WorkOrderStatusLabel({ status }: { status: WorkOrderStatus }) {
   );
 }
 
-export function PriorityLabel({ priority }: { priority: WorkOrderPriority }) {
-  const colorMap: Record<WorkOrderPriority, string> = {
+export function PriorityLabel({ priority }: { priority: WorkOrderPriority | 'Unclassified' }) {
+  const colorMap: Record<WorkOrderPriority | 'Unclassified', string> = {
     Low: 'text-slate-600',
     Medium: 'text-blue-700',
     High: 'text-amber-700 font-semibold',
     Critical: 'text-red-700 font-semibold',
+    Unclassified: 'text-slate-500 italic',
   };
   return (
     <span className={`text-xs whitespace-nowrap ${colorMap[priority]}`}>{priority}</span>

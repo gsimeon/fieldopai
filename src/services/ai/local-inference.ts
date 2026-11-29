@@ -185,25 +185,21 @@ function extractJsonObject(text: string): Record<string, unknown> {
       }
     }
   }
-  // If local small model returned plain prose, structure it honestly without fabricating findings
+  // If local small model returned plain prose, surface it transparently without fabricating structured findings
   return {
-    summary: cleaned.slice(0, 2000),
-    equipmentClassification: 'Solar Power Equipment (On-Device Structured Note)',
-    priorityAssessment: 'Medium',
-    potentialFaultCategories: ['Preliminary on-device triage — verify with calibrated instruments'],
-    missingInformation: ['Confirm battery terminal voltage, error codes, and ambient enclosure temperature'],
-    inspectionChecklist: cleaned
-      .split('\n')
-      .map((l) => l.replace(/^[-*•\d.)\s]+/, '').trim())
-      .filter((l) => l.length > 10)
-      .slice(0, 6),
-    requiredToolsAndParts: ['CAT III True-RMS multimeter', 'Insulated PPE'],
+    summary: `[Unstructured On-Device Output] ${cleaned.slice(0, 2000)}`,
+    equipmentClassification: 'Unstructured On-Device Note (Structured Output Unavailable)',
+    priorityAssessment: 'Unclassified',
+    potentialFaultCategories: [],
+    missingInformation: [],
+    inspectionChecklist: [],
+    requiredToolsAndParts: [],
     safetyPrecautions: [
       'De-energize AC/DC isolators and verify zero voltage before touching conductors. Do not treat local AI output as a certified diagnosis.',
     ],
     escalationRecommendation: 'Sync record for Cloud AI enrichment and supervisor review when online.',
     confidenceLimitations:
-      'Generated locally by Chrome on-device model. Limited context window; escalate complex faults to cloud analysis and a qualified engineer.',
+      'On-device model returned unstructured prose instead of JSON; structured priority and fault categories are unavailable.',
     photoFindings: '',
   };
 }

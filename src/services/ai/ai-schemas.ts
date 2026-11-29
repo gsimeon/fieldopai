@@ -1,7 +1,7 @@
 import { z } from 'zod';
 import type { StructuredAIOutput, WorkOrderPriority } from '../../types/fieldops';
 
-const PrioritySchema = z.enum(['Low', 'Medium', 'High', 'Critical']);
+const PrioritySchema = z.enum(['Low', 'Medium', 'High', 'Critical', 'Unclassified']);
 
 export const StructuredAIOutputSchema = z.object({
   summary: z.string().min(1).max(3000),
@@ -17,9 +17,10 @@ export const StructuredAIOutputSchema = z.object({
   photoFindings: z.string().max(1500).optional().default(''),
 });
 
-function normalizePriority(value: unknown): WorkOrderPriority {
+function normalizePriority(value: unknown): StructuredAIOutput['priorityAssessment'] {
   if (typeof value === 'string') {
     const lower = value.toLowerCase();
+    if (lower.includes('unclass')) return 'Unclassified';
     if (lower.includes('crit')) return 'Critical';
     if (lower.includes('high')) return 'High';
     if (lower.includes('low')) return 'Low';

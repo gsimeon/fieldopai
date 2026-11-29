@@ -626,6 +626,41 @@ export async function queueEntityForSync(
   await localStore.enqueueSync(item);
 }
 
+export async function cleanupPrunedStoragePaths(
+  paths: string[],
+  orgId: string,
+  accountScope: string,
+  deleteFn: (storagePath: string) => Promise<void> = deletePhotoFromStorage,
+  enqueueFn: (item: SyncQueueItem) => Promise<void> = (item) => localStore.enqueueSync(item)
+): Promise<{ deletedCount: number; queuedForRetryCount: number }> {
+  let deletedCount = 0;
+  let queuedForRetryCount = 0;
+  const uniquePaths = Array.from(new Set(paths.filter(Boolean)));
+  for (const storagePath of uniquePaths) {
+    try {
+      await deleteFn(storagePath);
+      deletedCount += 1;
+    } catch (err) {
+      queuedForRetryCount += 1;
+      const reason = err instanceof Error ? err.message : 'Storage photo cleanup failed';
+      await enqueueFn({
+        id: buildSyncQueueKey('storage_photo', storagePath),
+        orgId,
+        accountScope,
+        entityType: 'storage_photo',
+        entityId: storagePath,
+        reference: storagePath.split('/').pop() || 'photo',
+        operation: 'delete',
+        storagePath,
+        attempts: 1,
+        lastError: reason.slice(0, 240),
+        queuedAt: new Date().toISOString(),
+      });
+    }
+  }
+  return { deletedCount, queuedForRetryCount };
+}
+
 const partialInspectionRecords = new WeakMap<object, InspectionRecord>();
 
 export interface InspectionSyncLifecycleDeps {
@@ -826,9 +861,9 @@ async function syncInspectionToFirestore(
       ]);
       const currentMeasIds = new Set(validatedMeasurements.map((_, idx) => buildMeasurementDocId(idx)));
       const currentPhotoIds = new Set(initialPhotoMetadata.map((p) => p.id));
-      const prunedStoragePaths: string[] = [];
 
       const txOutcome = await runTransaction(db, async (tx) => {
+        const attemptPrunedPaths: string[] = [];
         const existingSnap = await tx.get(docRef);
         const localVersion = Math.max(rec.version || 1, 1);
 
@@ -918,7 +953,7 @@ async function syncInspectionToFirestore(
             existingPhotoSnap.docs.forEach((d) => {
               if (!currentPhotoIds.has(d.id)) {
                 const stalePath = String((d.data() as Record<string, unknown>)?.storagePath || '');
-                if (stalePath) prunedStoragePaths.push(stalePath);
+                if (stalePath) attemptPrunedPaths.push(stalePath);
                 tx.delete(d.ref);
               }
             });
@@ -940,6 +975,7 @@ async function syncInspectionToFirestore(
           return {
             ownerId: String(existingData.ownerId || actorUid),
             version: nextVersion,
+            prunedStoragePaths: attemptPrunedPaths,
           };
         }
 
@@ -994,10 +1030,10 @@ async function syncInspectionToFirestore(
           const photoRef = doc(db, 'organisations', targetOrgId, 'inspections', rec.id, 'photos', p.id);
           tx.set(photoRef, p);
         });
-        return { ownerId: actorUid, version: 1 };
+        return { ownerId: actorUid, version: 1, prunedStoragePaths: attemptPrunedPaths };
       });
-      await Promise.allSettled(prunedStoragePaths.map((p) => deletePhotoFromStorage(p)));
-      return txOutcome;
+      await cleanupPrunedStoragePaths(txOutcome.prunedStoragePaths, targetOrgId, rec.accountScope || actorUid);
+      return { ownerId: txOutcome.ownerId, version: txOutcome.version };
     },
     uploadPhotos: uploadInspectionPhotosToStorage,
     verifyPhotos: verifyPhotoStorageObjects,
@@ -1014,9 +1050,9 @@ async function syncInspectionToFirestore(
         collection(db, 'organisations', orgId, 'inspections', rec.id, 'photos')
       );
       const currentPhotoIds = new Set(finalPhotoMetadata.map((p) => p.id));
-      const prunedStoragePaths: string[] = [];
 
-      const nextVer = await runTransaction(db, async (tx) => {
+      const txMetaOutcome = await runTransaction(db, async (tx) => {
+        const attemptPrunedPaths: string[] = [];
         const snap = await tx.get(docRef);
         if (!snap.exists()) {
           throw new Error('Remote inspection document disappeared before photo metadata could be saved.');
@@ -1041,14 +1077,18 @@ async function syncInspectionToFirestore(
         existingPhotoSnap.docs.forEach((d) => {
           if (!currentPhotoIds.has(d.id)) {
             const stalePath = String((d.data() as Record<string, unknown>)?.storagePath || '');
-            if (stalePath) prunedStoragePaths.push(stalePath);
+            if (stalePath) attemptPrunedPaths.push(stalePath);
             tx.delete(d.ref);
           }
         });
-        return nextVer;
+        return { nextVer, prunedStoragePaths: attemptPrunedPaths };
       });
-      await Promise.allSettled(prunedStoragePaths.map((p) => deletePhotoFromStorage(p)));
-      return nextVer;
+      await cleanupPrunedStoragePaths(
+        txMetaOutcome.prunedStoragePaths,
+        orgId,
+        rec.accountScope || rec.ownerId || ''
+      );
+      return txMetaOutcome.nextVer;
     },
     saveLocalInspection: (updated) => localStore.saveInspection(updated),
   });
@@ -1251,6 +1291,7 @@ export interface SyncQueueExecutionDeps {
   syncWorkOrder: typeof syncWorkOrderToFirestore;
   syncEquipment: typeof syncEquipmentToFirestore;
   syncInferenceLog: typeof syncInferenceLogToFirestore;
+  deleteStoragePhoto?: typeof deletePhotoFromStorage;
 }
 
 const DEFAULT_SYNC_QUEUE_DEPS: SyncQueueExecutionDeps = {
@@ -1261,6 +1302,7 @@ const DEFAULT_SYNC_QUEUE_DEPS: SyncQueueExecutionDeps = {
   syncWorkOrder: syncWorkOrderToFirestore,
   syncEquipment: syncEquipmentToFirestore,
   syncInferenceLog: syncInferenceLogToFirestore,
+  deleteStoragePhoto: deletePhotoFromStorage,
 };
 
 export async function processOfflineSyncQueue(
@@ -1316,6 +1358,7 @@ export async function processOfflineSyncQueue(
     inspection: 1,
     work_order: 2,
     inference_log: 3,
+    storage_photo: 4,
   };
   const orderedQueue = [...queue].sort((a, b) => {
     const pDiff = entitySyncPriority[a.entityType] - entitySyncPriority[b.entityType];
@@ -1359,6 +1402,9 @@ export async function processOfflineSyncQueue(
           ownerId: user.uid,
           syncedToCloud: true,
         });
+      } else if (item.entityType === 'storage_photo' && item.operation === 'delete') {
+        const deleteFn = deps.deleteStoragePhoto ?? deletePhotoFromStorage;
+        await deleteFn(item.storagePath || item.entityId);
       }
 
       await deps.store.removeSyncItem(item.id);
