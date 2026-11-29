@@ -85,8 +85,10 @@ export function WorkOrdersView() {
       notify('error', 'Equipment summary and reported fault are required.');
       return;
     }
+    const linkedInspection = inspections.find((i) => i.id === newInspectionId);
     const created = await createWorkOrder({
       inspectionId: newInspectionId || 'standalone',
+      equipmentId: linkedInspection?.equipmentId || undefined,
       orgName: user.orgName,
       equipmentSummary: newEquipment.trim(),
       reportedFault: newFault.trim(),

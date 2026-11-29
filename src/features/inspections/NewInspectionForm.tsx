@@ -7,12 +7,15 @@ import {
   ChevronRight,
   HardDrive,
   ImagePlus,
+  Plus,
   RotateCcw,
   Save,
   SunMedium,
   Trash2,
+  X,
 } from 'lucide-react';
 import { useFieldOps } from '../../context/FieldOpsContext';
+import { isValidEquipmentId } from '../../services/equipment/equipment-linking';
 import { validateStructuredMeasurements } from '../../services/sync/sync-engine';
 import type { EquipmentCategory, InspectionPhoto } from '../../types/fieldops';
 import { useOfflineInspectionDraft } from '../../hooks/useOfflineInspectionPersistence';
@@ -100,11 +103,21 @@ export function NewInspectionForm({
   onCancel,
   onCreated,
 }: NewInspectionFormProps) {
-  const { user, readiness, equipment, createInspection, notify } = useFieldOps();
+  const { user, readiness, equipment, addEquipment, createInspection, notify } = useFieldOps();
 
   const today = new Date().toISOString().slice(0, 10);
   const [step, setStep] = useState<number>(0);
   const [selectedEquipmentId, setSelectedEquipmentId] = useState<string>('');
+  const [showQuickRegisterAsset, setShowQuickRegisterAsset] = useState(false);
+  const [newAssetCategory, setNewAssetCategory] = useState<EquipmentCategory>('Inverter');
+  const [newAssetManufacturer, setNewAssetManufacturer] = useState('');
+  const [newAssetModel, setNewAssetModel] = useState('');
+  const [newAssetSerial, setNewAssetSerial] = useState('');
+  const [newAssetCustomer, setNewAssetCustomer] = useState('');
+  const [newAssetSite, setNewAssetSite] = useState('');
+  const [newAssetLocation, setNewAssetLocation] = useState('');
+  const [registeringAsset, setRegisteringAsset] = useState(false);
+  const [quickRegisterError, setQuickRegisterError] = useState<string | null>(null);
 
   const [customerName, setCustomerName] = useState('');
   const [siteName, setSiteName] = useState('');
@@ -164,6 +177,7 @@ export function NewInspectionForm({
     setSiteLocation(restoredDraft.siteLocation || '');
     if (restoredDraft.inspectionDate) setInspectionDate(restoredDraft.inspectionDate);
     if (restoredDraft.assignedTechnician) setAssignedTechnician(restoredDraft.assignedTechnician);
+    if (restoredDraft.equipmentId) setSelectedEquipmentId(restoredDraft.equipmentId);
     if (restoredDraft.equipmentCategory) setEquipmentCategory(restoredDraft.equipmentCategory);
     setManufacturer(restoredDraft.manufacturer || '');
     setModel(restoredDraft.model || '');
@@ -193,6 +207,7 @@ export function NewInspectionForm({
   useEffect(() => {
     if (!draftLoaded) return;
     const hasContent =
+      Boolean(selectedEquipmentId.trim()) ||
       Boolean(customerName.trim()) ||
       Boolean(siteName.trim()) ||
       Boolean(problemDescription.trim()) ||
@@ -208,6 +223,7 @@ export function NewInspectionForm({
         siteLocation,
         inspectionDate,
         assignedTechnician,
+        equipmentId: selectedEquipmentId.trim(),
         equipmentCategory,
         manufacturer,
         model,
@@ -230,6 +246,7 @@ export function NewInspectionForm({
     return () => window.clearTimeout(timer);
   }, [
     draftLoaded,
+    selectedEquipmentId,
     customerName,
     siteName,
     siteLocation,
@@ -256,6 +273,7 @@ export function NewInspectionForm({
 
   const handleSelectRegisteredEquipment = (equipmentId: string) => {
     setSelectedEquipmentId(equipmentId);
+    setValidationError(null);
     const asset = equipment.find((e) => e.id === equipmentId);
     if (!asset) return;
     setCustomerName(asset.customerName || customerName);
@@ -267,6 +285,53 @@ export function NewInspectionForm({
     setSerialNumber(asset.serialNumber);
     setInstallationDate(asset.installationDate);
     notify('info', `Loaded asset details for ${asset.manufacturer} ${asset.model}.`);
+  };
+
+  const handleQuickRegisterAsset = async () => {
+    if (!newAssetManufacturer.trim() || !newAssetModel.trim() || !newAssetSite.trim()) {
+      setQuickRegisterError('Manufacturer, model, and site name are required to register an asset.');
+      return;
+    }
+    setQuickRegisterError(null);
+    setRegisteringAsset(true);
+    try {
+      const created = await addEquipment({
+        orgName: user.orgName,
+        category: newAssetCategory,
+        manufacturer: newAssetManufacturer.trim(),
+        model: newAssetModel.trim(),
+        serialNumber: newAssetSerial.trim(),
+        customerName: newAssetCustomer.trim() || customerName.trim() || 'Client Site',
+        siteName: newAssetSite.trim(),
+        siteLocation: newAssetLocation.trim() || siteLocation.trim(),
+        installationDate: installationDate || '',
+        status: 'Needs Inspection',
+      });
+      setSelectedEquipmentId(created.id);
+      setCustomerName(created.customerName);
+      setSiteName(created.siteName);
+      setSiteLocation(created.siteLocation);
+      setEquipmentCategory(created.category);
+      setManufacturer(created.manufacturer);
+      setModel(created.model);
+      setSerialNumber(created.serialNumber);
+      setShowQuickRegisterAsset(false);
+      setNewAssetManufacturer('');
+      setNewAssetModel('');
+      setNewAssetSerial('');
+      setNewAssetCustomer('');
+      setNewAssetSite('');
+      setNewAssetLocation('');
+      setValidationError(null);
+      notify(
+        'success',
+        `Registered ${created.manufacturer} ${created.model} (${created.id}) and linked it to this inspection.`
+      );
+    } catch (err) {
+      setQuickRegisterError(err instanceof Error ? err.message : 'Failed to register asset.');
+    } finally {
+      setRegisteringAsset(false);
+    }
   };
 
   const handleDiscardDraft = async () => {
@@ -303,15 +368,42 @@ export function NewInspectionForm({
     notify('info', 'Local offline draft cleared.');
   };
 
-  const loadSampleScenario = () => {
-    setCustomerName('Ikeja Solar Cold-Storage Ltd');
-    setSiteName('Main Generator & Inverter Bay');
-    setSiteLocation('Oba Akran Avenue, Ikeja, Lagos, Nigeria');
-    setEquipmentCategory('Inverter');
-    setManufacturer('Deye / Hybrid Series');
-    setModel('SUN-12K-SG04LP3-EU');
-    setSerialNumber('DY-2025-44109');
-    setInstallationDate('2025-01-18');
+  const loadSampleScenario = async () => {
+    let demoAsset = equipment.find(
+      (e) =>
+        e.serialNumber.trim().toLowerCase() === 'dy-2025-44109' ||
+        (e.model.includes('SUN-12K-SG04LP3-EU') && e.siteName.includes('Main Generator'))
+    );
+    if (!demoAsset) {
+      try {
+        demoAsset = await addEquipment({
+          orgName: user.orgName,
+          category: 'Inverter',
+          manufacturer: 'Deye / Hybrid Series',
+          model: 'SUN-12K-SG04LP3-EU',
+          serialNumber: 'DY-2025-44109',
+          customerName: 'Ikeja Solar Cold-Storage Ltd',
+          siteName: 'Main Generator & Inverter Bay',
+          siteLocation: 'Oba Akran Avenue, Ikeja, Lagos, Nigeria',
+          installationDate: '2025-01-18',
+          status: 'Fault Reported',
+        });
+      } catch {
+        demoAsset = equipment.find((e) => e.category === 'Inverter') || equipment[0];
+      }
+    }
+
+    if (demoAsset) {
+      setSelectedEquipmentId(demoAsset.id);
+    }
+    setCustomerName(demoAsset?.customerName || 'Ikeja Solar Cold-Storage Ltd');
+    setSiteName(demoAsset?.siteName || 'Main Generator & Inverter Bay');
+    setSiteLocation(demoAsset?.siteLocation || 'Oba Akran Avenue, Ikeja, Lagos, Nigeria');
+    setEquipmentCategory(demoAsset?.category || 'Inverter');
+    setManufacturer(demoAsset?.manufacturer || 'Deye / Hybrid Series');
+    setModel(demoAsset?.model || 'SUN-12K-SG04LP3-EU');
+    setSerialNumber(demoAsset?.serialNumber || 'DY-2025-44109');
+    setInstallationDate(demoAsset?.installationDate || '2025-01-18');
     setProblemDescription(
       'The inverter keeps shutting down after approximately 20 minutes. Battery indicator is showing low voltage under moderate commercial load.'
     );
@@ -385,6 +477,16 @@ export function NewInspectionForm({
   };
 
   const handleSave = async (status: 'draft' | 'submitted') => {
+    const cleanEquipmentId = selectedEquipmentId.trim();
+    const boundAsset = equipment.find((item) => item.id === cleanEquipmentId);
+    if (!isValidEquipmentId(cleanEquipmentId) || !boundAsset) {
+      setValidationError(
+        'Select or register a valid solar equipment asset record before saving this inspection so service history stays strictly linked by Equipment ID.'
+      );
+      setStep(0);
+      return;
+    }
+
     if (status === 'submitted') {
       if (!customerName.trim() || !siteName.trim()) {
         setValidationError('Customer name and site name are required before submitting.');
@@ -458,16 +560,17 @@ export function NewInspectionForm({
 
       const created = await createInspection({
         orgName: user.orgName,
-        customerName: customerName.trim() || 'Draft Customer Site',
-        siteName: siteName.trim() || 'Unassigned Site',
-        siteLocation: siteLocation.trim(),
+        customerName: customerName.trim() || boundAsset.customerName || 'Draft Customer Site',
+        siteName: siteName.trim() || boundAsset.siteName,
+        siteLocation: siteLocation.trim() || boundAsset.siteLocation,
         inspectionDate,
         assignedTechnician: assignedTechnician.trim() || user.displayName,
-        equipmentCategory,
-        manufacturer: manufacturer.trim(),
-        model: model.trim(),
-        serialNumber: serialNumber.trim(),
-        installationDate,
+        equipmentId: boundAsset.id,
+        equipmentCategory: equipmentCategory || boundAsset.category,
+        manufacturer: manufacturer.trim() || boundAsset.manufacturer,
+        model: model.trim() || boundAsset.model,
+        serialNumber: serialNumber.trim() || boundAsset.serialNumber,
+        installationDate: installationDate || boundAsset.installationDate,
         problemDescription:
           problemDescription.trim() || 'Draft inspection saved in progress — fault notes pending.',
         dateFirstObserved,
@@ -499,12 +602,17 @@ export function NewInspectionForm({
     }
   };
 
+  const hasBoundAsset = Boolean(
+    isValidEquipmentId(selectedEquipmentId) &&
+      equipment.some((item) => item.id === selectedEquipmentId.trim())
+  );
+
   const stepComplete = [
-    Boolean(customerName.trim() && siteName.trim()),
+    Boolean(hasBoundAsset && customerName.trim() && siteName.trim()),
     Boolean(problemDescription.trim()),
     Boolean(measurements.trim() || actionsPerformed.trim() || additionalNotes.trim()),
     photos.length > 0,
-    Boolean(customerName.trim() && siteName.trim() && problemDescription.trim()),
+    Boolean(hasBoundAsset && customerName.trim() && siteName.trim() && problemDescription.trim()),
   ];
 
   return (
@@ -622,28 +730,181 @@ export function NewInspectionForm({
             </p>
           </div>
 
-          {equipment.length > 0 && (
-            <div className="bg-slate-50 border border-slate-200 rounded-lg p-4 space-y-2">
-              <label className="block space-y-1.5">
-                <span className="text-xs font-semibold text-slate-700 inline-flex items-center gap-1.5">
+          <div className="bg-slate-50 border border-slate-200 rounded-lg p-4 space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="space-y-0.5">
+                <span className="text-xs font-semibold text-slate-800 inline-flex items-center gap-1.5">
                   <SunMedium className="w-3.5 h-3.5 text-[#0F766E]" />
-                  Quick-fill from Equipment Register (optional)
+                  Registered Equipment Asset *
                 </span>
-                <select
-                  value={selectedEquipmentId}
-                  onChange={(e) => handleSelectRegisteredEquipment(e.target.value)}
-                  className="w-full px-3 py-2.5 min-h-[44px] text-sm border border-slate-200 rounded-lg bg-white text-slate-900"
-                >
-                  <option value="">Select a registered solar asset...</option>
-                  {equipment.map((asset) => (
-                    <option key={asset.id} value={asset.id}>
-                      {asset.category} — {asset.manufacturer} {asset.model} ({asset.siteName})
-                    </option>
-                  ))}
-                </select>
-              </label>
+                <p className="text-[11px] text-slate-500">
+                  Required on every inspection to bind service history to the exact physical unit.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  setQuickRegisterError(null);
+                  setNewAssetCategory(equipmentCategory);
+                  setNewAssetCustomer((prev) => prev || customerName);
+                  setNewAssetSite((prev) => prev || siteName);
+                  setNewAssetLocation((prev) => prev || siteLocation);
+                  setShowQuickRegisterAsset((open) => !open);
+                }}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 min-h-[36px] text-xs font-semibold text-[#2563EB] bg-white hover:bg-blue-50 border border-blue-200 rounded-lg whitespace-nowrap"
+              >
+                {showQuickRegisterAsset ? (
+                  <>
+                    <X className="w-3.5 h-3.5" />
+                    Cancel New Asset
+                  </>
+                ) : (
+                  <>
+                    <Plus className="w-3.5 h-3.5" />
+                    Register New Asset
+                  </>
+                )}
+              </button>
             </div>
-          )}
+
+            {equipment.length > 0 ? (
+              <select
+                value={selectedEquipmentId}
+                onChange={(e) => handleSelectRegisteredEquipment(e.target.value)}
+                required
+                aria-label="Registered Equipment Asset"
+                className={`w-full px-3 py-2.5 min-h-[44px] text-sm border rounded-lg bg-white text-slate-900 ${
+                  !selectedEquipmentId ? 'border-amber-300' : 'border-slate-200'
+                }`}
+              >
+                <option value="">Select a registered solar asset (required)...</option>
+                {equipment.map((asset) => (
+                  <option key={asset.id} value={asset.id}>
+                    {asset.category} — {asset.manufacturer} {asset.model} · S/N{' '}
+                    {asset.serialNumber || 'Unlogged'} ({asset.siteName})
+                  </option>
+                ))}
+              </select>
+            ) : (
+              <p className="text-xs text-amber-800 bg-amber-50 border border-amber-200 rounded-md px-3 py-2">
+                No solar assets are registered yet. Register the unit below to generate its mandatory
+                Equipment ID.
+              </p>
+            )}
+
+            {selectedEquipmentId && (
+              <div className="text-[11px] text-teal-800 pt-0.5">
+                Bound to Equipment ID:{' '}
+                <span className="font-mono font-semibold">{selectedEquipmentId}</span>
+              </div>
+            )}
+
+            {showQuickRegisterAsset && (
+              <div className="bg-white border border-blue-200 rounded-lg p-4 space-y-3">
+                <div className="text-xs font-semibold text-slate-900">
+                  Quick-Register Solar Asset (Works Offline)
+                </div>
+                {quickRegisterError && (
+                  <p className="text-xs text-red-700 bg-red-50 border border-red-200 rounded px-2.5 py-1.5">
+                    {quickRegisterError}
+                  </p>
+                )}
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <label className="block space-y-1">
+                    <span className="text-[11px] font-medium text-slate-700">Category</span>
+                    <select
+                      value={newAssetCategory}
+                      onChange={(e) => setNewAssetCategory(e.target.value as EquipmentCategory)}
+                      className="w-full px-2.5 py-2 text-xs border border-slate-200 rounded-md bg-white"
+                    >
+                      {CATEGORIES.map((cat) => (
+                        <option key={cat} value={cat}>
+                          {cat}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                  <label className="block space-y-1">
+                    <span className="text-[11px] font-medium text-slate-700">Serial Number</span>
+                    <input
+                      type="text"
+                      value={newAssetSerial}
+                      onChange={(e) => setNewAssetSerial(e.target.value)}
+                      placeholder="Nameplate S/N"
+                      className="w-full px-2.5 py-2 text-xs border border-slate-200 rounded-md font-mono"
+                    />
+                  </label>
+                  <label className="block space-y-1">
+                    <span className="text-[11px] font-medium text-slate-700">Manufacturer *</span>
+                    <input
+                      type="text"
+                      value={newAssetManufacturer}
+                      onChange={(e) => setNewAssetManufacturer(e.target.value)}
+                      placeholder="e.g. Deye, SolarEdge, Victron"
+                      className="w-full px-2.5 py-2 text-xs border border-slate-200 rounded-md"
+                    />
+                  </label>
+                  <label className="block space-y-1">
+                    <span className="text-[11px] font-medium text-slate-700">Model *</span>
+                    <input
+                      type="text"
+                      value={newAssetModel}
+                      onChange={(e) => setNewAssetModel(e.target.value)}
+                      placeholder="e.g. SUN-12K-SG04LP3-EU"
+                      className="w-full px-2.5 py-2 text-xs border border-slate-200 rounded-md"
+                    />
+                  </label>
+                  <label className="block space-y-1">
+                    <span className="text-[11px] font-medium text-slate-700">Customer Name</span>
+                    <input
+                      type="text"
+                      value={newAssetCustomer}
+                      onChange={(e) => setNewAssetCustomer(e.target.value)}
+                      placeholder="e.g. Lekki Cold-Chain Hub"
+                      className="w-full px-2.5 py-2 text-xs border border-slate-200 rounded-md"
+                    />
+                  </label>
+                  <label className="block space-y-1">
+                    <span className="text-[11px] font-medium text-slate-700">Site Name *</span>
+                    <input
+                      type="text"
+                      value={newAssetSite}
+                      onChange={(e) => setNewAssetSite(e.target.value)}
+                      placeholder="e.g. Block B Inverter Room"
+                      className="w-full px-2.5 py-2 text-xs border border-slate-200 rounded-md"
+                    />
+                  </label>
+                  <label className="block space-y-1 sm:col-span-2">
+                    <span className="text-[11px] font-medium text-slate-700">Site Location</span>
+                    <input
+                      type="text"
+                      value={newAssetLocation}
+                      onChange={(e) => setNewAssetLocation(e.target.value)}
+                      placeholder="Address, industrial estate, or GPS coordinates"
+                      className="w-full px-2.5 py-2 text-xs border border-slate-200 rounded-md"
+                    />
+                  </label>
+                </div>
+                <div className="flex justify-end gap-2 pt-1">
+                  <button
+                    type="button"
+                    onClick={() => setShowQuickRegisterAsset(false)}
+                    className="px-3 py-1.5 text-xs font-medium text-slate-600 hover:text-slate-900"
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    type="button"
+                    disabled={registeringAsset}
+                    onClick={handleQuickRegisterAsset}
+                    className="px-3.5 py-1.5 text-xs font-semibold text-white bg-[#2563EB] hover:bg-[#1D4ED8] disabled:opacity-50 rounded-md"
+                  >
+                    {registeringAsset ? 'Registering...' : 'Register & Select Asset'}
+                  </button>
+                </div>
+              </div>
+            )}
+          </div>
 
           <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
             <label className="block space-y-1.5">
@@ -1093,11 +1354,20 @@ export function NewInspectionForm({
               </dd>
             </div>
             <div>
-              <dt className="text-xs text-slate-500">Equipment</dt>
+              <dt className="text-xs text-slate-500">Equipment &amp; Asset ID</dt>
               <dd className="font-medium text-slate-900 mt-0.5">
                 {equipmentCategory}
                 {manufacturer || model ? ` · ${manufacturer} ${model}` : ''}
                 {serialNumber ? ` (S/N ${serialNumber})` : ''}
+              </dd>
+              <dd
+                className={`font-mono text-[11px] mt-0.5 ${
+                  selectedEquipmentId ? 'text-teal-700' : 'text-red-700 font-semibold'
+                }`}
+              >
+                {selectedEquipmentId
+                  ? `ID: ${selectedEquipmentId}`
+                  : 'Required: select or register an asset in Step 1'}
               </dd>
             </div>
             <div className="sm:col-span-2">

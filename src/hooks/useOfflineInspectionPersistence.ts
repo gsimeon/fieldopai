@@ -26,6 +26,7 @@ export interface InspectionFormDraft {
   siteLocation: string;
   inspectionDate: string;
   assignedTechnician: string;
+  equipmentId: string;
   equipmentCategory: EquipmentCategory;
   manufacturer: string;
   model: string;

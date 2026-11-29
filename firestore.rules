@@ -233,7 +233,7 @@ service cloud.firestore {
     function isValidInspection(data, orgId, inspectionId) {
       return data.keys().hasAll([
           'id', 'reference', 'orgId', 'ownerId', 'orgName', 'customerName', 'siteName',
-          'siteLocation', 'inspectionDate', 'assignedTechnician', 'equipmentCategory',
+          'siteLocation', 'inspectionDate', 'assignedTechnician', 'equipmentId', 'equipmentCategory',
           'manufacturer', 'model', 'serialNumber', 'installationDate',
           'problemDescription', 'dateFirstObserved', 'operatingConditions',
           'errorCodes', 'observedSymptoms', 'measurements', 'structuredMeasurements',
@@ -245,7 +245,7 @@ service cloud.firestore {
         ])
         && data.keys().hasOnly([
           'id', 'reference', 'orgId', 'ownerId', 'orgName', 'customerName', 'siteName',
-          'siteLocation', 'inspectionDate', 'assignedTechnician', 'equipmentCategory',
+          'siteLocation', 'inspectionDate', 'assignedTechnician', 'equipmentId', 'equipmentCategory',
           'manufacturer', 'model', 'serialNumber', 'installationDate',
           'problemDescription', 'dateFirstObserved', 'operatingConditions',
           'errorCodes', 'observedSymptoms', 'measurements', 'structuredMeasurements',
@@ -265,6 +265,7 @@ service cloud.firestore {
         && data.siteLocation is string && data.siteLocation.size() <= 200
         && data.inspectionDate is string && data.inspectionDate.size() <= 32
         && data.assignedTechnician is string && data.assignedTechnician.size() <= 120
+        && isValidId(data.equipmentId)
         && data.equipmentCategory in ['Inverter', 'Battery Bank', 'PV Array', 'Charge Controller', 'Distribution Board', 'Other']
         && data.manufacturer is string && data.manufacturer.size() <= 100
         && data.model is string && data.model.size() <= 100
@@ -310,7 +311,7 @@ service cloud.firestore {
           'supervisorNote', 'reviewedBy', 'version', 'createdAt', 'updatedAt'
         ])
         && data.keys().hasOnly([
-          'id', 'reference', 'inspectionId', 'orgId', 'ownerId', 'orgName',
+          'id', 'reference', 'inspectionId', 'equipmentId', 'orgId', 'ownerId', 'orgName',
           'equipmentSummary', 'reportedFault', 'assignedTechnician',
           'priority', 'status', 'recommendedSteps', 'requiredParts',
           'supervisorNote', 'reviewedBy', 'reviewedByUid', 'version', 'createdAt', 'updatedAt'
@@ -318,6 +319,7 @@ service cloud.firestore {
         && isValidId(data.id)
         && data.reference is string && data.reference.size() >= 3 && data.reference.size() <= 32
         && isValidId(data.inspectionId)
+        && (!('equipmentId' in data) || data.equipmentId == '' || isValidId(data.equipmentId))
         && isValidId(data.orgId)
         && isValidId(data.ownerId)
         && data.orgName is string && data.orgName.size() <= 120
@@ -556,7 +558,7 @@ service cloud.firestore {
               && incoming().reviewNote == existing().reviewNote
               && incoming().diff(existing()).affectedKeys().hasOnly([
                 'customerName', 'siteName', 'siteLocation', 'inspectionDate',
-                'assignedTechnician', 'equipmentCategory', 'manufacturer', 'model',
+                'assignedTechnician', 'equipmentId', 'equipmentCategory', 'manufacturer', 'model',
                 'serialNumber', 'installationDate', 'problemDescription',
                 'dateFirstObserved', 'operatingConditions', 'errorCodes',
                 'observedSymptoms', 'measurements', 'structuredMeasurements', 'actionsPerformed',
@@ -571,7 +573,7 @@ service cloud.firestore {
                 (incoming().status == 'approved' && incoming().approvedByUid == request.auth.uid && incoming().approvedAt == request.time)
                 || (incoming().status != 'approved' && incoming().approvedByUid == existing().approvedByUid && incoming().approvedAt == existing().approvedAt)
               )
-              && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'approvedByUid', 'approvedAt', 'reviewNote', 'version', 'updatedAt'])
+              && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'approvedByUid', 'approvedAt', 'reviewNote', 'equipmentId', 'version', 'updatedAt'])
             )
           );
         allow delete: if isOrgMember(orgId)
@@ -635,7 +637,7 @@ service cloud.firestore {
               && incoming().supervisorNote == existing().supervisorNote
               && incoming().reviewedBy == existing().reviewedBy
               && incoming().diff(existing()).affectedKeys().hasOnly([
-                'equipmentSummary', 'reportedFault', 'assignedTechnician',
+                'equipmentId', 'equipmentSummary', 'reportedFault', 'assignedTechnician',
                 'priority', 'status', 'recommendedSteps', 'requiredParts',
                 'version', 'updatedAt'
               ])
@@ -644,7 +646,7 @@ service cloud.firestore {
               && existing().status != 'Closed'
               && (incoming().status != 'Closed' || (incoming().reviewedBy.size() > 0 && incoming().supervisorNote.size() > 0 && 'reviewedByUid' in incoming() && incoming().reviewedByUid == request.auth.uid))
               && incoming().diff(existing()).affectedKeys().hasOnly([
-                'status', 'priority', 'supervisorNote', 'reviewedBy',
+                'equipmentId', 'status', 'priority', 'supervisorNote', 'reviewedBy',
                 'reviewedByUid', 'version', 'updatedAt'
               ])
             )

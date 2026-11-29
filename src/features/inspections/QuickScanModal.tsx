@@ -11,6 +11,7 @@ import {
   Zap,
 } from 'lucide-react';
 import { useFieldOps } from '../../context/FieldOpsContext';
+import { isValidEquipmentId } from '../../services/equipment/equipment-linking';
 import type { EquipmentCategory, InspectionPhoto } from '../../types/fieldops';
 
 interface QuickScanModalProps {
@@ -84,7 +85,7 @@ export function QuickScanModal({
   onContinueToForm,
   onQuickSaved,
 }: QuickScanModalProps) {
-  const { user, readiness, createInspection, notify } = useFieldOps();
+  const { user, readiness, equipment, createInspection, notify } = useFieldOps();
 
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
@@ -94,10 +95,32 @@ export function QuickScanModal({
   const [cameraError, setCameraError] = useState<string | null>(null);
   const [capturedDataUrl, setCapturedDataUrl] = useState<string | null>(null);
   const [caption, setCaption] = useState('Field equipment quick scan');
-  const [quickSite, setQuickSite] = useState('');
-  const [quickCategory, setQuickCategory] = useState<EquipmentCategory>('Inverter');
+  const [selectedEquipmentId, setSelectedEquipmentId] = useState<string>(
+    () => equipment[0]?.id || ''
+  );
+  const [quickSite, setQuickSite] = useState<string>(() => equipment[0]?.siteName || '');
+  const [quickCategory, setQuickCategory] = useState<EquipmentCategory>(
+    () => equipment[0]?.category || 'Inverter'
+  );
   const [quickObservation, setQuickObservation] = useState('');
   const [savingQuick, setSavingQuick] = useState(false);
+
+  useEffect(() => {
+    if (!selectedEquipmentId && equipment.length > 0) {
+      const first = equipment[0];
+      setSelectedEquipmentId(first.id);
+      setQuickCategory(first.category);
+      if (!quickSite) setQuickSite(first.siteName);
+    }
+  }, [equipment, quickSite, selectedEquipmentId]);
+
+  const handleSelectAsset = (equipmentId: string) => {
+    setSelectedEquipmentId(equipmentId);
+    const asset = equipment.find((item) => item.id === equipmentId);
+    if (!asset) return;
+    setQuickCategory(asset.category);
+    setQuickSite(asset.siteName);
+  };
 
   const stopCamera = useCallback(() => {
     if (streamRef.current) {
@@ -235,22 +258,33 @@ export function QuickScanModal({
 
   const handleInstantSaveAndAnalyse = async () => {
     if (!capturedDataUrl) return;
+    const cleanEquipmentId = selectedEquipmentId.trim();
+    if (!isValidEquipmentId(cleanEquipmentId)) {
+      notify(
+        'error',
+        'Select a registered equipment asset first, or open Full Inspection Form to register a new unit.'
+      );
+      return;
+    }
+    const selectedAsset = equipment.find((item) => item.id === cleanEquipmentId);
     setSavingQuick(true);
     try {
       const photo = buildPhotoObject();
       const today = new Date().toISOString().slice(0, 10);
       const created = await createInspection({
         orgName: user.orgName,
-        customerName: quickSite.trim() || 'Field Quick Scan Site',
-        siteName: quickSite.trim() || 'Rapid Field Capture',
-        siteLocation: '',
+        customerName:
+          selectedAsset?.customerName || quickSite.trim() || 'Field Quick Scan Site',
+        siteName: quickSite.trim() || selectedAsset?.siteName || 'Rapid Field Capture',
+        siteLocation: selectedAsset?.siteLocation || '',
         inspectionDate: today,
         assignedTechnician: user.displayName,
-        equipmentCategory: quickCategory,
-        manufacturer: '',
-        model: '',
-        serialNumber: '',
-        installationDate: '',
+        equipmentId: cleanEquipmentId,
+        equipmentCategory: selectedAsset?.category || quickCategory,
+        manufacturer: selectedAsset?.manufacturer || '',
+        model: selectedAsset?.model || '',
+        serialNumber: selectedAsset?.serialNumber || '',
+        installationDate: selectedAsset?.installationDate || '',
         problemDescription:
           quickObservation.trim() ||
           `Visual quick scan captured on ${today}. Review attached photograph and log electrical measurements.`,
@@ -444,6 +478,33 @@ export function QuickScanModal({
               </div>
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <label className="block space-y-1 sm:col-span-2">
+                  <span className="text-xs font-semibold text-slate-800">
+                    Registered Equipment Asset *
+                  </span>
+                  {equipment.length > 0 ? (
+                    <select
+                      value={selectedEquipmentId}
+                      onChange={(e) => handleSelectAsset(e.target.value)}
+                      required
+                      className="w-full px-3 py-2 text-xs border border-slate-200 rounded-lg bg-white text-slate-900"
+                    >
+                      <option value="">Select a registered solar asset (required)...</option>
+                      {equipment.map((asset) => (
+                        <option key={asset.id} value={asset.id}>
+                          {asset.category} — {asset.manufacturer} {asset.model} · S/N{' '}
+                          {asset.serialNumber || 'Unlogged'} ({asset.siteName})
+                        </option>
+                      ))}
+                    </select>
+                  ) : (
+                    <p className="text-xs text-amber-800 bg-amber-50 border border-amber-200 rounded-lg px-3 py-2">
+                      No equipment registered yet. Click <strong>Full Inspection Form</strong> below
+                      to register the unit and attach this photograph.
+                    </p>
+                  )}
+                </label>
+
                 <label className="block space-y-1">
                   <span className="text-xs font-medium text-slate-700">Photo Caption</span>
                   <input
@@ -471,7 +532,7 @@ export function QuickScanModal({
                 </label>
                 <label className="block space-y-1">
                   <span className="text-xs font-medium text-slate-700">
-                    Site / Customer (optional for instant triage)
+                    Site / Customer (optional override)
                   </span>
                   <input
                     type="text"
@@ -516,7 +577,7 @@ export function QuickScanModal({
                   </button>
                   <button
                     type="button"
-                    disabled={savingQuick}
+                    disabled={savingQuick || !isValidEquipmentId(selectedEquipmentId)}
                     onClick={handleInstantSaveAndAnalyse}
                     className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold text-white bg-[#2563EB] hover:bg-[#1D4ED8] disabled:opacity-50 rounded-lg whitespace-nowrap"
                   >

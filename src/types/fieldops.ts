@@ -126,6 +126,7 @@ export interface RemoteInspectionSnapshot {
   siteLocation: string;
   inspectionDate: string;
   assignedTechnician: string;
+  equipmentId: string;
   equipmentCategory: EquipmentCategory;
   manufacturer: string;
   model: string;
@@ -167,6 +168,7 @@ export interface InspectionRecord {
   siteLocation: string;
   inspectionDate: string;
   assignedTechnician: string;
+  equipmentId: string;
   equipmentCategory: EquipmentCategory;
   manufacturer: string;
   model: string;
@@ -198,10 +200,13 @@ export interface InspectionRecord {
   updatedAt: string;
 }
 
+export type Inspection = InspectionRecord;
+
 export interface WorkOrderRecord {
   id: string;
   reference: string;
   inspectionId: string;
+  equipmentId?: string;
   orgId: string;
   accountScope: string;
   createdByUid: string;

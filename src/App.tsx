@@ -1,17 +1,58 @@
-import { useState } from 'react';
+import { lazy, Suspense, useState } from 'react';
 import { ErrorBoundary } from './components/common/ErrorBoundary';
 import { FieldOpsProvider, useFieldOps } from './context/FieldOpsContext';
 import { AppShell, type NavSection } from './components/layout/AppShell';
 import type { InspectionPhoto } from './types/fieldops';
 import { DashboardView } from './features/dashboard/DashboardView';
-import { InspectionsListView } from './features/inspections/InspectionsListView';
-import { NewInspectionForm } from './features/inspections/NewInspectionForm';
-import { InspectionDetailView } from './features/inspections/InspectionDetailView';
-import { HybridControlCentreView } from './features/hybrid-control/HybridControlCentreView';
-import { WorkOrdersView } from './features/work-orders/WorkOrdersView';
-import { EquipmentView } from './features/equipment/EquipmentView';
-import { ServiceReportsView } from './features/reports/ServiceReportsView';
-import { SettingsView } from './features/settings/SettingsView';
+
+const InspectionsListView = lazy(() =>
+  import('./features/inspections/InspectionsListView').then((m) => ({
+    default: m.InspectionsListView,
+  }))
+);
+const NewInspectionForm = lazy(() =>
+  import('./features/inspections/NewInspectionForm').then((m) => ({
+    default: m.NewInspectionForm,
+  }))
+);
+const InspectionDetailView = lazy(() =>
+  import('./features/inspections/InspectionDetailView').then((m) => ({
+    default: m.InspectionDetailView,
+  }))
+);
+const HybridControlCentreView = lazy(() =>
+  import('./features/hybrid-control/HybridControlCentreView').then((m) => ({
+    default: m.HybridControlCentreView,
+  }))
+);
+const WorkOrdersView = lazy(() =>
+  import('./features/work-orders/WorkOrdersView').then((m) => ({
+    default: m.WorkOrdersView,
+  }))
+);
+const EquipmentView = lazy(() =>
+  import('./features/equipment/EquipmentView').then((m) => ({
+    default: m.EquipmentView,
+  }))
+);
+const ServiceReportsView = lazy(() =>
+  import('./features/reports/ServiceReportsView').then((m) => ({
+    default: m.ServiceReportsView,
+  }))
+);
+const SettingsView = lazy(() =>
+  import('./features/settings/SettingsView').then((m) => ({
+    default: m.SettingsView,
+  }))
+);
+
+function RouteLoadingFallback() {
+  return (
+    <div className="bg-white border border-slate-200 rounded-xl p-8 text-center">
+      <p className="text-xs font-medium text-slate-600">Loading workspace view...</p>
+    </div>
+  );
+}
 
 function FieldOpsWorkspace() {
   const { ready, inspections } = useFieldOps();
@@ -86,50 +127,52 @@ function FieldOpsWorkspace() {
         />
       )}
 
-      {section === 'inspections' && (
-        <InspectionsListView
-          onNewInspection={() => {
-            setPendingScanPhotos([]);
-            setSection('new_inspection');
-          }}
-          onOpenInspection={openInspection}
-        />
-      )}
+      <Suspense fallback={<RouteLoadingFallback />}>
+        {section === 'inspections' && (
+          <InspectionsListView
+            onNewInspection={() => {
+              setPendingScanPhotos([]);
+              setSection('new_inspection');
+            }}
+            onOpenInspection={openInspection}
+          />
+        )}
 
-      {section === 'new_inspection' && (
-        <NewInspectionForm
-          initialPhotos={pendingScanPhotos}
-          onCancel={() => {
-            setPendingScanPhotos([]);
-            setSection('inspections');
-          }}
-          onCreated={(id) => {
-            setPendingScanPhotos([]);
-            openInspection(id);
-          }}
-        />
-      )}
+        {section === 'new_inspection' && (
+          <NewInspectionForm
+            initialPhotos={pendingScanPhotos}
+            onCancel={() => {
+              setPendingScanPhotos([]);
+              setSection('inspections');
+            }}
+            onCreated={(id) => {
+              setPendingScanPhotos([]);
+              openInspection(id);
+            }}
+          />
+        )}
 
-      {section === 'inspection_detail' && selectedInspection && (
-        <InspectionDetailView
-          inspection={selectedInspection}
-          onBack={() => setSection('inspections')}
-          onOpenReport={openReport}
-          onWorkOrderCreated={() => setSection('work_orders')}
-        />
-      )}
+        {section === 'inspection_detail' && selectedInspection && (
+          <InspectionDetailView
+            inspection={selectedInspection}
+            onBack={() => setSection('inspections')}
+            onOpenReport={openReport}
+            onWorkOrderCreated={() => setSection('work_orders')}
+          />
+        )}
 
-      {section === 'work_orders' && <WorkOrdersView />}
+        {section === 'work_orders' && <WorkOrdersView />}
 
-      {section === 'equipment' && <EquipmentView />}
+        {section === 'equipment' && <EquipmentView />}
 
-      {section === 'hybrid_control' && <HybridControlCentreView />}
+        {section === 'hybrid_control' && <HybridControlCentreView />}
 
-      {section === 'reports' && (
-        <ServiceReportsView initialInspectionId={reportInspectionId} />
-      )}
+        {section === 'reports' && (
+          <ServiceReportsView initialInspectionId={reportInspectionId} />
+        )}
 
-      {section === 'settings' && <SettingsView />}
+        {section === 'settings' && <SettingsView />}
+      </Suspense>
     </AppShell>
   );
 }

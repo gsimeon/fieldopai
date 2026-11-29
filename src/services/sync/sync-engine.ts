@@ -410,6 +410,10 @@ export function mapFirestoreInspectionData(
     siteLocation: String(data.siteLocation || ''),
     inspectionDate: String(data.inspectionDate || ''),
     assignedTechnician: String(data.assignedTechnician || ''),
+    equipmentId:
+      typeof data.equipmentId === 'string' && SAFE_ID_REGEX.test(data.equipmentId.trim())
+        ? data.equipmentId.trim()
+        : '',
     equipmentCategory: (data.equipmentCategory as InspectionRecord['equipmentCategory']) || 'Inverter',
     manufacturer: String(data.manufacturer || ''),
     model: String(data.model || ''),
@@ -609,6 +613,13 @@ export async function executeInspectionSyncLifecycle(
   photosUploaded: number;
   photosFailed: number;
 }> {
+  const cleanEquipmentId = (record.equipmentId || '').trim();
+  if (!SAFE_ID_REGEX.test(cleanEquipmentId)) {
+    throw new Error(
+      'Cannot synchronise inspection without a valid registered equipmentId.'
+    );
+  }
+
   // Enforce strict measurement validation before any Firestore write — never silently discard invalid readings.
   const validatedMeasurements = sanitizeStructuredMeasurements(record.structuredMeasurements, {
     strict: true,
@@ -764,6 +775,7 @@ async function syncInspectionToFirestore(
             siteLocation: clampString(rec.siteLocation, 200),
             inspectionDate: clampString(rec.inspectionDate, 32),
             assignedTechnician: clampString(rec.assignedTechnician, 120),
+            equipmentId: (rec.equipmentId || '').trim(),
             equipmentCategory: rec.equipmentCategory,
             manufacturer: clampString(rec.manufacturer, 100),
             model: clampString(rec.model, 100),
@@ -826,6 +838,7 @@ async function syncInspectionToFirestore(
           siteLocation: clampString(rec.siteLocation, 200),
           inspectionDate: clampString(rec.inspectionDate, 32),
           assignedTechnician: clampString(rec.assignedTechnician, 120),
+          equipmentId: (rec.equipmentId || '').trim(),
           equipmentCategory: rec.equipmentCategory,
           manufacturer: clampString(rec.manufacturer, 100),
           model: clampString(rec.model, 100),
@@ -916,6 +929,9 @@ async function syncWorkOrderToFirestore(
         id: record.id,
         reference: clampString(record.reference, 32) || 'WO-000',
         inspectionId: existingData.inspectionId || record.inspectionId || 'standalone',
+        equipmentId: SAFE_ID_REGEX.test((record.equipmentId || '').trim())
+          ? (record.equipmentId || '').trim()
+          : '',
         orgId: existingData.orgId || orgId,
         ownerId: existingData.ownerId || uid,
         orgName: clampString(record.orgName || 'Helios Grid Services Nigeria', 120),
@@ -943,6 +959,9 @@ async function syncWorkOrderToFirestore(
       id: record.id,
       reference: clampString(record.reference, 32) || 'WO-000',
       inspectionId: record.inspectionId || 'standalone',
+      equipmentId: SAFE_ID_REGEX.test((record.equipmentId || '').trim())
+        ? (record.equipmentId || '').trim()
+        : '',
       orgId,
       ownerId: uid,
       orgName: clampString(record.orgName || 'Helios Grid Services Nigeria', 120),
@@ -1147,7 +1166,18 @@ export async function processOfflineSyncQueue(
   let photosUploaded = 0;
   let photosFailed = 0;
 
-  for (const item of queue) {
+  const entitySyncPriority: Record<SyncQueueItem['entityType'], number> = {
+    equipment: 0,
+    inspection: 1,
+    work_order: 2,
+    inference_log: 3,
+  };
+  const orderedQueue = [...queue].sort((a, b) => {
+    const pDiff = entitySyncPriority[a.entityType] - entitySyncPriority[b.entityType];
+    return pDiff !== 0 ? pDiff : a.queuedAt.localeCompare(b.queuedAt);
+  });
+
+  for (const item of orderedQueue) {
     try {
       if (item.entityType === 'inspection') {
         const rec = inspections.find((i) => i.id === item.entityId);
@@ -1300,6 +1330,7 @@ export async function pullRemoteRecordsForOrganisation(
         siteLocation: remoteSnapshot.siteLocation,
         inspectionDate: remoteSnapshot.inspectionDate,
         assignedTechnician: remoteSnapshot.assignedTechnician,
+        equipmentId: remoteSnapshot.equipmentId,
         equipmentCategory: remoteSnapshot.equipmentCategory,
         manufacturer: remoteSnapshot.manufacturer,
         model: remoteSnapshot.model,
@@ -1350,6 +1381,10 @@ export async function pullRemoteRecordsForOrganisation(
         id: d.id,
         reference: String(data.reference || d.id),
         inspectionId: String(data.inspectionId || ''),
+        equipmentId:
+          typeof data.equipmentId === 'string' && SAFE_ID_REGEX.test(data.equipmentId.trim())
+            ? data.equipmentId.trim()
+            : undefined,
         orgId,
         accountScope,
         createdByUid: String(data.ownerId || user.uid),

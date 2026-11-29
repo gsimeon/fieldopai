@@ -52,11 +52,19 @@ FieldOps AI separates three inference paths and records the configured mode, act
 ## Testing & Verification
 
 ```bash
-npm run lint        # TypeScript strict check (tsc --noEmit)
-npm run lint:rules  # Firestore security rules static analysis
-npm test            # Vitest automated unit & sync-recovery suite
-npm run build       # Production Vite + PWA service worker bundle
+npm run lint           # TypeScript strict check (tsc --noEmit)
+npm run lint:rules     # Firestore security rules static analysis
+npm test               # Vitest automated unit, equipment-linking & sync-recovery suite
+npm run test:emulator  # Live Firebase Emulator Firestore & Storage rules suite (requires Java 21+ & firebase-tools)
+npm run build          # Production Vite + PWA service worker bundle
 ```
+
+Before running a live customer pilot, complete every P0 verification case in [`docs/ACCEPTANCE_TEST_PLAN.md`](./docs/ACCEPTANCE_TEST_PLAN.md) (Firebase Emulator rules, offline photo recovery, the 5 Hybrid AI verification scenarios, and physical Android usability checks).
+
+## Data Model & Attribution Semantics
+
+- **Equipment History Linking**: Every inspection requires a mandatory stable `equipmentId` linking directly to `organisations/{orgId}/equipment/{equipmentId}` (enforced in UI creation flows, offline persistence, sync engine, and `firestore.rules`). `EquipmentView` associates inspections strictly by exact `equipmentId` (and work orders strictly by `equipmentId` or linked `inspectionId`) with all site, model, category, and serial fallback heuristics removed; any pre-migration records lacking a valid registered `equipmentId` are listed globally outside individual asset timelines for explicit asset ID assignment.
+- **Measurement Attribution (`capturedByUid == inspection.ownerId`)**: In this MVP workflow, each inspection is owned and edited by a single technician (`ownerId`), and `firestore.rules` enforces `m.capturedByUid == data.ownerId` on every structured electrical reading to prevent forged technician attribution. If future releases introduce multi-technician co-editing or reassignment on a single inspection, the attribution rule will be widened to check `isOrgMember(orgId)` + append-only measurement authorship tracking.
 
 ## Deployment Checklist
 

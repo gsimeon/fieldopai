@@ -33,3 +33,27 @@ jobs:
 
       - name: Build production bundle
         run: npm run build
+
+  emulator-rules:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: 'npm'
+
+      - name: Setup Java 21 for Firebase Emulators
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '21'
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Run Firestore & Storage rules tests on Firebase Emulators
+        run: npx --yes firebase-tools@14 emulators:exec --project demo-fieldops-rules-test --only firestore,storage "npx vitest run --config vitest.emulator.config.ts"

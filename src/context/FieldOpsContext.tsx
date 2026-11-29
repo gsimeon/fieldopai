@@ -33,20 +33,13 @@ import {
   setMetaValue,
 } from '../services/storage/indexeddb';
 import { computePhotoSyncState } from '../services/storage/photo-storage';
-import {
-  getFirebaseAILogicDiagnostics,
-  prepareFirebaseDeviceModel,
-} from '../services/ai/firebase-ai-logic';
+import { isValidEquipmentId } from '../services/equipment/equipment-linking';
 import {
   detectBrowserEnvironment,
   prepareChromeLocalModel,
   probeLocalModelAvailability,
 } from '../services/ai/local-inference';
 import { checkCloudAIHealth } from '../services/ai/cloud-inference';
-import {
-  executeHybridInference,
-  formatInspectionContext,
-} from '../services/ai/inference-router';
 import {
   buildDeterministicOrgId,
   createOrganisationInvite,
@@ -195,15 +188,18 @@ export function FieldOpsProvider({ children }: { children: React.ReactNode }) {
   const accountScope = user.isAuthenticated ? user.uid : LOCAL_GUEST_SCOPE;
 
   const browserInfo = detectBrowserEnvironment();
-  const initialAiLogic = getFirebaseAILogicDiagnostics();
   const initialAppCheck = getAppCheckDiagnostics();
+  const initialAiLogicReady = Boolean(FIREBASE_PROJECT_ID);
+  const initialAiLogicDetail = initialAiLogicReady
+    ? 'Firebase AI Logic Hybrid SDK configured (loads on demand when AI runs or model is prepared).'
+    : 'Firebase project configuration unavailable for Firebase AI Logic.';
 
   const [readiness, setReadiness] = useState<EnvironmentReadiness>({
     browserName: browserInfo.browserName,
     chromeVersion: browserInfo.chromeVersion,
     meetsChromeMinimum: browserInfo.meetsChromeMinimum,
-    firebaseAiLogicReady: initialAiLogic.ready,
-    firebaseAiLogicDetail: initialAiLogic.detail,
+    firebaseAiLogicReady: initialAiLogicReady,
+    firebaseAiLogicDetail: initialAiLogicDetail,
     appCheckStatus: initialAppCheck.status,
     appCheckDetail: initialAppCheck.detail,
     appCheckEnforced: false,
@@ -263,7 +259,10 @@ export function FieldOpsProvider({ children }: { children: React.ReactNode }) {
 
   const refreshEnvironmentReadiness = useCallback(async () => {
     const browser = detectBrowserEnvironment();
-    const aiLogic = getFirebaseAILogicDiagnostics();
+    const aiLogicReady = Boolean(FIREBASE_PROJECT_ID);
+    const aiLogicDetail = aiLogicReady
+      ? 'Firebase AI Logic Hybrid SDK configured (GoogleAIBackend · gemini-2.5-flash + Chrome on-device adapter, loaded on demand).'
+      : 'Firebase project configuration unavailable for Firebase AI Logic.';
     const appCheckDiag = getAppCheckDiagnostics();
     const isNowOnline =
       (typeof navigator !== 'undefined' ? navigator.onLine : true) && !offlineOverride;
@@ -286,8 +285,8 @@ export function FieldOpsProvider({ children }: { children: React.ReactNode }) {
       browserName: browser.browserName,
       chromeVersion: browser.chromeVersion,
       meetsChromeMinimum: browser.meetsChromeMinimum,
-      firebaseAiLogicReady: aiLogic.ready,
-      firebaseAiLogicDetail: aiLogic.detail,
+      firebaseAiLogicReady: aiLogicReady,
+      firebaseAiLogicDetail: aiLogicDetail,
       appCheckStatus: appCheckDiag.status,
       appCheckDetail: appCheckDiag.detail,
       appCheckEnforced: cloudHealth.appCheckEnforced,
@@ -430,6 +429,7 @@ export function FieldOpsProvider({ children }: { children: React.ReactNode }) {
     }));
     try {
       try {
+        const { prepareFirebaseDeviceModel } = await import('../services/ai/firebase-ai-logic');
         await prepareFirebaseDeviceModel((pct) => {
           setReadiness((prev) => ({
             ...prev,
@@ -559,6 +559,12 @@ export function FieldOpsProvider({ children }: { children: React.ReactNode }) {
 
   const createInspection: FieldOpsContextValue['createInspection'] = useCallback(
     async (data) => {
+      const cleanEquipmentId = (data.equipmentId || '').trim();
+      if (!isValidEquipmentId(cleanEquipmentId)) {
+        throw new Error(
+          'A registered solar equipment asset (equipmentId) must be selected before creating an inspection.'
+        );
+      }
       const now = new Date().toISOString();
       const seq = String(inspections.length + 42).padStart(4, '0');
       const id = `ins_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
@@ -569,6 +575,7 @@ export function FieldOpsProvider({ children }: { children: React.ReactNode }) {
       }));
       const record: InspectionRecord = {
         ...data,
+        equipmentId: cleanEquipmentId,
         photos: taggedPhotos,
         photoSyncState: computePhotoSyncState(taggedPhotos),
         id,
@@ -606,6 +613,9 @@ export function FieldOpsProvider({ children }: { children: React.ReactNode }) {
 
   const runInspectionAI: FieldOpsContextValue['runInspectionAI'] = useCallback(
     async (inspection, task, mode) => {
+      const { executeHybridInference, formatInspectionContext } = await import(
+        '../services/ai/inference-router'
+      );
       const context = formatInspectionContext(inspection);
       try {
         const { result, logEntry, fallbackNotice } = await executeHybridInference({
@@ -668,6 +678,7 @@ export function FieldOpsProvider({ children }: { children: React.ReactNode }) {
 
   const runWorkbenchAI: FieldOpsContextValue['runWorkbenchAI'] = useCallback(
     async (observationText, mode) => {
+      const { executeHybridInference } = await import('../services/ai/inference-router');
       try {
         const { result, logEntry, fallbackNotice } = await executeHybridInference({
           task: 'poc_workbench',

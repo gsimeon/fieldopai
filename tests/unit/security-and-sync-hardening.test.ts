@@ -226,6 +226,26 @@ describe('Security & Sync Hardening Invariants', () => {
     expect(storageRules).toContain(`/databases/${config.firestoreDatabaseId}/documents/organisations/`);
   });
 
+  it('enforces mandatory stable equipmentId on inspections and validates optional equipmentId on work orders in firestore.rules', () => {
+    const rules = readFileSync(resolve(process.cwd(), 'firestore.rules'), 'utf8');
+    const inspectionSection = rules.slice(
+      rules.indexOf('function isValidInspection('),
+      rules.indexOf('function isValidWorkOrder(')
+    );
+    expect(inspectionSection).toContain("'assignedTechnician', 'equipmentId', 'equipmentCategory'");
+    expect(inspectionSection).toContain('&& isValidId(data.equipmentId)');
+    expect(inspectionSection).not.toContain("data.equipmentId == ''");
+
+    const workOrderSection = rules.slice(
+      rules.indexOf('function isValidWorkOrder('),
+      rules.indexOf('function isValidEquipment(')
+    );
+    expect(workOrderSection).toContain(
+      "(!('equipmentId' in data) || data.equipmentId == '' || isValidId(data.equipmentId))"
+    );
+    expect(workOrderSection).toContain("'inspectionId', 'equipmentId', 'orgId'");
+  });
+
   it('maintains a complete cross-platform package-lock.json with zero missing required or optional dependencies', () => {
     const lock = JSON.parse(
       readFileSync(resolve(process.cwd(), 'package-lock.json'), 'utf8')

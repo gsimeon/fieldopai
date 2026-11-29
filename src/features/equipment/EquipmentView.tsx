@@ -1,11 +1,25 @@
 import { useMemo, useState } from 'react';
-import { Activity, AlertCircle, Camera, ClipboardList, Plus, Search, Wrench, X } from 'lucide-react';
+import {
+  Activity,
+  AlertCircle,
+  Camera,
+  ClipboardList,
+  Link2,
+  Plus,
+  Search,
+  Wrench,
+  X,
+} from 'lucide-react';
 import { useFieldOps } from '../../context/FieldOpsContext';
+import {
+  classifyEquipmentWorkOrders,
+  getInspectionsForEquipment,
+  getUnassignedInspections,
+} from '../../services/equipment/equipment-linking';
 import type {
   EquipmentCategory,
   EquipmentRecord,
   InspectionRecord,
-  WorkOrderRecord,
 } from '../../types/fieldops';
 import {
   formatShortTimestamp,
@@ -23,49 +37,15 @@ const CATEGORIES: EquipmentCategory[] = [
   'Other',
 ];
 
-function findLinkedInspections(
-  asset: EquipmentRecord,
-  inspections: InspectionRecord[]
-): InspectionRecord[] {
-  const sn = asset.serialNumber.trim().toLowerCase();
-  const model = asset.model.trim().toLowerCase();
-  const site = asset.siteName.trim().toLowerCase();
-
-  return inspections
-    .filter((i) => {
-      if (sn && i.serialNumber.trim().toLowerCase() === sn) return true;
-      const sameSite = site && i.siteName.trim().toLowerCase() === site;
-      if (!sameSite) return false;
-      if (model && i.model.trim().toLowerCase() === model) return true;
-      return i.equipmentCategory === asset.category;
-    })
-    .sort((a, b) => (b.inspectionDate || b.createdAt).localeCompare(a.inspectionDate || a.createdAt));
-}
-
-function findLinkedWorkOrders(
-  asset: EquipmentRecord,
-  linkedInspections: InspectionRecord[],
-  workOrders: WorkOrderRecord[]
-): WorkOrderRecord[] {
-  const inspectionIds = new Set(linkedInspections.map((i) => i.id));
-  const sn = asset.serialNumber.trim().toLowerCase();
-  const model = asset.model.trim().toLowerCase();
-
-  return workOrders
-    .filter((wo) => {
-      if (inspectionIds.has(wo.inspectionId)) return true;
-      const summary = wo.equipmentSummary.toLowerCase();
-      if (sn && summary.includes(sn)) return true;
-      if (model && summary.includes(model)) return true;
-      return false;
-    })
-    .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
-}
-
 export function EquipmentView() {
-  const { user, equipment, inspections, workOrders, addEquipment, notify } = useFieldOps();
+  const { user, equipment, inspections, workOrders, addEquipment, updateInspection, notify } =
+    useFieldOps();
   const [search, setSearch] = useState('');
   const [selectedEquipmentId, setSelectedEquipmentId] = useState<string | null>(null);
+  const [linkingInspectionId, setLinkingInspectionId] = useState<string | null>(null);
+  const [targetAssetByInspection, setTargetAssetByInspection] = useState<Record<string, string>>(
+    {}
+  );
   const [showModal, setShowModal] = useState(false);
 
   const [category, setCategory] = useState<EquipmentCategory>('Inverter');
@@ -98,10 +78,25 @@ export function EquipmentView() {
     return filtered[0];
   }, [filtered, selectedEquipmentId]);
 
+  const registeredEquipmentIds = useMemo(
+    () => new Set(equipment.map((item) => item.id)),
+    [equipment]
+  );
+
+  const unassignedInspections = useMemo(
+    () => getUnassignedInspections(inspections, registeredEquipmentIds),
+    [inspections, registeredEquipmentIds]
+  );
+
   const assetHistory = useMemo(() => {
     if (!selectedAsset) return null;
-    const linkedInspections = findLinkedInspections(selectedAsset, inspections);
-    const linkedWorkOrders = findLinkedWorkOrders(selectedAsset, linkedInspections, workOrders);
+    const linkedInspections = getInspectionsForEquipment(selectedAsset.id, inspections);
+    const { confirmedWorkOrders: linkedWorkOrders } = classifyEquipmentWorkOrders(
+      selectedAsset,
+      equipment,
+      linkedInspections,
+      workOrders
+    );
 
     const faultCodes = new Map<string, number>();
     const historicalMeasurements: Array<{
@@ -179,7 +174,35 @@ export function EquipmentView() {
       openRecommendations,
       lastMaintenanceDate,
     };
-  }, [inspections, selectedAsset, workOrders]);
+  }, [equipment, inspections, selectedAsset, workOrders]);
+
+  const handleAssignEquipmentId = async (
+    inspection: InspectionRecord,
+    targetEquipmentId: string
+  ) => {
+    const asset = equipment.find((item) => item.id === targetEquipmentId);
+    if (!asset) {
+      notify('error', 'Select a registered solar asset to assign this inspection.');
+      return;
+    }
+    if (inspection.status === 'approved') {
+      notify('warning', 'Approved inspections are locked and cannot be re-linked.');
+      return;
+    }
+    setLinkingInspectionId(inspection.id);
+    try {
+      await updateInspection({
+        ...inspection,
+        equipmentId: asset.id,
+      });
+      notify(
+        'success',
+        `Assigned ${inspection.reference} to ${asset.manufacturer} ${asset.model} (${asset.id}).`
+      );
+    } finally {
+      setLinkingInspectionId(null);
+    }
+  };
 
   const handleAdd = async () => {
     if (!manufacturer.trim() || !model.trim() || !siteName.trim()) {
@@ -255,7 +278,7 @@ export function EquipmentView() {
             </thead>
             <tbody className="divide-y divide-slate-100 text-sm">
               {filtered.map((item) => {
-                const linkedCount = findLinkedInspections(item, inspections).length;
+                const linkedCount = getInspectionsForEquipment(item.id, inspections).length;
                 const isSelected = selectedAsset?.id === item.id;
                 const statusColor =
                   item.status === 'Operational'
@@ -276,7 +299,7 @@ export function EquipmentView() {
                         {item.manufacturer} {item.model}
                       </p>
                       <p className="font-mono text-xs text-slate-500 mt-0.5">
-                        S/N: {item.serialNumber || 'Not logged'}
+                        S/N: {item.serialNumber || 'Not logged'} · ID: {item.id}
                       </p>
                     </td>
                     <td className="py-3.5 px-4 text-xs text-slate-700 whitespace-nowrap">
@@ -293,7 +316,7 @@ export function EquipmentView() {
                       {item.installationDate || '—'}
                     </td>
                     <td className="py-3.5 px-4 font-mono text-xs text-slate-700 tabular-nums">
-                      {linkedCount}
+                      <span>{linkedCount}</span>
                     </td>
                     <td className="py-3.5 px-4 text-xs whitespace-nowrap">
                       <span className={statusColor}>{item.status}</span>
@@ -321,7 +344,8 @@ export function EquipmentView() {
               </h2>
               <p className="text-xs text-slate-500 mt-0.5">
                 {selectedAsset.customerName} · {selectedAsset.siteName} · S/N:{' '}
-                <span className="font-mono">{selectedAsset.serialNumber || 'Not logged'}</span>
+                <span className="font-mono">{selectedAsset.serialNumber || 'Not logged'}</span> ·
+                Equipment ID: <span className="font-mono text-slate-700">{selectedAsset.id}</span>
               </p>
             </div>
             <div className="flex flex-wrap items-center gap-4 text-xs font-mono text-slate-600">
@@ -556,6 +580,99 @@ export function EquipmentView() {
                 </div>
               )}
             </div>
+          </div>
+        </section>
+      )}
+
+      {/* Global Remediation Panel for Pre-Migration Legacy Inspections Without a Valid Registered Equipment ID */}
+      {unassignedInspections.length > 0 && (
+        <section className="bg-amber-50/70 border border-amber-200 rounded-xl p-5 space-y-3 text-xs">
+          <div className="space-y-1">
+            <h2 className="text-sm font-semibold text-amber-950 flex items-center gap-2">
+              <Link2 className="w-4 h-4 text-amber-700" />
+              Unassigned Legacy Inspections Missing Equipment ID ({unassignedInspections.length})
+            </h2>
+            <p className="text-xs text-amber-900 leading-relaxed">
+              Asset service history is strictly linked by <span className="font-mono">equipmentId</span>{' '}
+              with no site, model, or category guessing. Explicitly assign each legacy record below
+              to its exact registered asset to include it in that unit&apos;s history.
+            </p>
+          </div>
+
+          <div className="divide-y divide-amber-200/70 border border-amber-200 rounded-lg bg-white">
+            {unassignedInspections.map((ins) => {
+              const canAssign =
+                ins.status !== 'approved' &&
+                (ins.ownerId === user.uid || user.role === 'supervisor') &&
+                equipment.length > 0;
+              const chosenId = targetAssetByInspection[ins.id] || '';
+              return (
+                <div
+                  key={ins.id}
+                  className="p-3.5 flex flex-col lg:flex-row lg:items-center justify-between gap-3"
+                >
+                  <div className="min-w-0 space-y-1">
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <span className="font-mono font-semibold text-slate-900">
+                        {ins.reference}
+                      </span>
+                      <span className="text-slate-300">·</span>
+                      <span className="font-mono text-slate-500">{ins.inspectionDate}</span>
+                      <span className="text-slate-300">·</span>
+                      <span className="text-slate-700">{ins.siteName}</span>
+                      {ins.serialNumber && (
+                        <>
+                          <span className="text-slate-300">·</span>
+                          <span className="font-mono text-slate-600">S/N: {ins.serialNumber}</span>
+                        </>
+                      )}
+                    </div>
+                    <p className="text-xs text-slate-700 truncate">{ins.problemDescription}</p>
+                  </div>
+
+                  {canAssign ? (
+                    <div className="flex flex-wrap items-center gap-2 shrink-0">
+                      <select
+                        value={chosenId}
+                        onChange={(e) =>
+                          setTargetAssetByInspection((prev) => ({
+                            ...prev,
+                            [ins.id]: e.target.value,
+                          }))
+                        }
+                        aria-label={`Select equipment asset for ${ins.reference}`}
+                        className="px-2.5 py-1.5 min-h-[36px] text-xs border border-slate-200 rounded-md bg-white text-slate-900 max-w-xs"
+                      >
+                        <option value="">Select exact asset...</option>
+                        {equipment.map((asset) => (
+                          <option key={asset.id} value={asset.id}>
+                            {asset.manufacturer} {asset.model} · S/N{' '}
+                            {asset.serialNumber || 'Unlogged'} ({asset.siteName})
+                          </option>
+                        ))}
+                      </select>
+                      <button
+                        type="button"
+                        disabled={!chosenId || linkingInspectionId === ins.id}
+                        onClick={() => handleAssignEquipmentId(ins, chosenId)}
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 min-h-[36px] text-xs font-semibold text-amber-950 bg-amber-100 hover:bg-amber-200 border border-amber-300 rounded-md whitespace-nowrap disabled:opacity-50"
+                      >
+                        <Link2 className="w-3.5 h-3.5" />
+                        {linkingInspectionId === ins.id ? 'Assigning...' : 'Assign Equipment ID'}
+                      </button>
+                    </div>
+                  ) : (
+                    <span className="text-[11px] font-mono text-slate-500 shrink-0">
+                      {ins.status === 'approved'
+                        ? 'Locked (approved)'
+                        : equipment.length === 0
+                          ? 'Register an asset first'
+                          : 'Read-only'}
+                    </span>
+                  )}
+                </div>
+              );
+            })}
           </div>
         </section>
       )}

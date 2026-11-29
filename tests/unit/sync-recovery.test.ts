@@ -39,6 +39,7 @@ function makeInspection(overrides: Partial<InspectionRecord> = {}): InspectionRe
     siteLocation: 'Lekki Phase 1, Lagos',
     inspectionDate: '2026-11-28',
     assignedTechnician: 'Chinedu Okafor',
+    equipmentId: 'eq_inv_100',
     equipmentCategory: 'Inverter',
     manufacturer: 'Deye',
     model: 'SUN-12K-SG04LP3-EU',
@@ -312,6 +313,97 @@ describe('Offline Sync Queue Behavioural Recovery', () => {
     expect(deps.syncInspection).not.toHaveBeenCalled();
     expect(removeSyncItem).not.toHaveBeenCalled();
     expect(queueMap.has(userAQueueItem.id)).toBe(true);
+  });
+
+  it('6) rejects syncing an inspection that lacks a valid mandatory equipmentId before touching Firestore', async () => {
+    const missingEquipmentInspection = makeInspection({
+      id: 'ins_no_eq',
+      equipmentId: '',
+    });
+    const commitInspectionDoc = vi.fn();
+
+    await expect(
+      executeInspectionSyncLifecycle(missingEquipmentInspection, 'uid_tech_1', 'org_1', {
+        commitInspectionDoc,
+        uploadPhotos: vi.fn(),
+        commitPhotoMetadata: vi.fn(),
+        saveLocalInspection: vi.fn(),
+      })
+    ).rejects.toThrow(/valid registered equipmentId/i);
+
+    expect(commitInspectionDoc).not.toHaveBeenCalled();
+  });
+
+  it('7) processes queued equipment registrations before dependent inspections so offline-created assets sync first', async () => {
+    const callOrder: string[] = [];
+    const localInspection = makeInspection({ id: 'ins_dep_1', equipmentId: 'eq_new_1' });
+    const inspectionQueueItem: SyncQueueItem = {
+      id: 'q_inspection_ins_dep_1',
+      orgId: 'org_1',
+      accountScope: 'uid_tech_1',
+      entityType: 'inspection',
+      entityId: 'ins_dep_1',
+      reference: localInspection.reference,
+      operation: 'upsert',
+      attempts: 0,
+      queuedAt: '2026-11-28T08:00:00.000Z',
+    };
+    const equipmentQueueItem: SyncQueueItem = {
+      id: 'q_equipment_eq_new_1',
+      orgId: 'org_1',
+      accountScope: 'uid_tech_1',
+      entityType: 'equipment',
+      entityId: 'eq_new_1',
+      reference: 'Deye SUN-12K',
+      operation: 'upsert',
+      attempts: 0,
+      queuedAt: '2026-11-28T08:01:00.000Z',
+    };
+
+    const { deps } = makeInMemoryDeps({
+      queue: [inspectionQueueItem, equipmentQueueItem],
+      inspections: [localInspection],
+    });
+    deps.store.getEquipment = async () => [
+      {
+        id: 'eq_new_1',
+        orgId: 'org_1',
+        accountScope: 'uid_tech_1',
+        createdByUid: 'uid_tech_1',
+        ownerId: 'uid_tech_1',
+        orgName: 'Helios Grid',
+        category: 'Inverter',
+        manufacturer: 'Deye',
+        model: 'SUN-12K',
+        serialNumber: 'DY-99',
+        customerName: 'Lekki Hub',
+        siteName: 'Block B',
+        siteLocation: 'Lagos',
+        installationDate: '2025-01-01',
+        status: 'Needs Inspection',
+        syncState: 'pending_sync',
+        version: 1,
+        createdAt: '2026-11-28T08:00:00.000Z',
+        updatedAt: '2026-11-28T08:00:00.000Z',
+      },
+    ];
+    deps.syncEquipment = vi.fn(async (eq) => {
+      callOrder.push(`equipment:${eq.id}`);
+      return { ...eq, syncState: 'synced' as const };
+    });
+    deps.syncInspection = vi.fn(async (ins) => {
+      callOrder.push(`inspection:${ins.id}`);
+      return {
+        updatedRecord: { ...ins, syncState: 'synced' as const },
+        photosUploaded: 0,
+        photosFailed: 0,
+      };
+    });
+
+    const summary = await processOfflineSyncQueue(true, 'org_1', deps);
+    expect(summary.syncedCount).toBe(2);
+    expect(summary.failedCount).toBe(0);
+    expect(callOrder).toEqual(['equipment:eq_new_1', 'inspection:ins_dep_1']);
   });
 });
 

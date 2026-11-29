@@ -261,6 +261,7 @@ export function InspectionDetailView({
     const latest = res || inspection.aiResults[0];
     const wo = await createWorkOrder({
       inspectionId: inspection.id,
+      equipmentId: inspection.equipmentId,
       orgName: inspection.orgName,
       equipmentSummary: `${inspection.equipmentCategory}: ${inspection.manufacturer} ${inspection.model}${inspection.serialNumber ? ` (S/N ${inspection.serialNumber})` : ''}`,
       reportedFault: latest?.output.summary || inspection.problemDescription,
@@ -728,7 +729,7 @@ export function InspectionDetailView({
                       className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-[11px] font-semibold text-[#2563EB] bg-blue-50 hover:bg-blue-100 border border-blue-200 rounded-lg disabled:opacity-50"
                     >
                       <RefreshCw className={`w-3 h-3 ${isSyncing ? 'animate-spin' : ''}`} />
-                      Retry Upload
+                      Sync Pending Photos
                     </button>
                   )}
                 <span className="font-mono text-xs text-slate-500 tabular-nums">
@@ -799,17 +800,22 @@ export function InspectionDetailView({
                         {photo.uploadState !== 'uploaded' &&
                           readiness.effectiveOnline &&
                           user.isAuthenticated && (
-                            <div className="pt-1.5">
+                            <div className="pt-1.5 space-y-1">
                               <button
                                 type="button"
                                 disabled={isSyncing}
                                 onClick={() => triggerSyncNow()}
-                                aria-label={`Retry upload for ${photo.caption || 'field photograph'}`}
+                                aria-label={`Sync inspection and retry upload for ${photo.caption || 'field photograph'}`}
                                 className="inline-flex items-center gap-1.5 px-2.5 py-1.5 min-h-[34px] text-[11px] font-semibold text-[#2563EB] bg-blue-50 hover:bg-blue-100 border border-blue-200 rounded-md disabled:opacity-50"
                               >
                                 <RefreshCw className={`w-3 h-3 ${isSyncing ? 'animate-spin' : ''}`} />
-                                {photo.uploadState === 'failed' ? 'Retry Failed Upload' : 'Upload Now'}
+                                {photo.uploadState === 'failed'
+                                  ? 'Sync & Retry Photo'
+                                  : 'Sync Inspection & Upload'}
                               </button>
+                              <p className="text-[10px] text-slate-500">
+                                Runs inspection sync; already-uploaded photos are skipped.
+                              </p>
                             </div>
                           )}
                       </figcaption>

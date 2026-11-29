@@ -8,7 +8,7 @@ import type {
   InspectionRecord,
   VerifiedInferenceSource,
 } from '../../types/fieldops';
-import { runFirebaseAILogicInference } from './firebase-ai-logic';
+import type { runFirebaseAILogicInference } from './firebase-ai-logic';
 import { runChromeOnDeviceInference, probeLocalModelAvailability } from './local-inference';
 import { runCloudGeminiInference } from './cloud-inference';
 
@@ -67,7 +67,10 @@ export interface InferenceDependencies {
 }
 
 const DEFAULT_DEPS: InferenceDependencies = {
-  runFirebaseAI: runFirebaseAILogicInference,
+  runFirebaseAI: async (...args) => {
+    const mod = await import('./firebase-ai-logic');
+    return mod.runFirebaseAILogicInference(...args);
+  },
   runChromeLocal: runChromeOnDeviceInference,
   probeLocal: probeLocalModelAvailability,
   runServerCloud: runCloudGeminiInference,
