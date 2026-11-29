@@ -841,9 +841,24 @@ describe('Firebase Emulator Security Rules — RBAC, Inspection Ownership & Stor
         )
       );
 
-      // 8) Delete access: technician (even owner) & cross-org supervisor denied; org supervisor allowed
-      await assertFails(techA1.storage().ref(photoPath).delete());
+      // 8) Delete access: peer tech & cross-org supervisor denied; owner allowed while non-approved; locked after approval (supervisor still allowed)
+      await assertFails(techA2.storage().ref(photoPath).delete());
       await assertFails(supB.storage().ref(photoPath).delete());
+      await assertSucceeds(techA1.storage().ref(photoPath).delete());
+
+      // Re-upload photo, then approve inspection -> owner can no longer delete; supervisor can
+      await assertSucceeds(putPhoto(techA1, photoPath, 'image/jpeg'));
+      await assertSucceeds(
+        supA.firestore().doc(`organisations/${ORG_A}/inspections/ins_storage_001`).update({
+          status: 'approved',
+          approvedByUid: SUP_A,
+          approvedAt: firebase.firestore.FieldValue.serverTimestamp(),
+          reviewNote: 'Approved evidence locked.',
+          version: 2,
+          updatedAt: firebase.firestore.FieldValue.serverTimestamp(),
+        })
+      );
+      await assertFails(techA1.storage().ref(photoPath).delete());
       await assertSucceeds(supA.storage().ref(photoPath).delete());
     });
   });

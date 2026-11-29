@@ -72,7 +72,16 @@ service firebase.storage {
         && isValidPhotoFileName(fileName)
         && isValidImageUpload();
 
-      allow delete: if isOrgSupervisor(orgId) && isValidId(inspectionId);
+      allow delete: if isOrgMember(orgId)
+        && isValidId(inspectionId)
+        && (
+          firestore.get(memberDocPath(orgId, request.auth.uid)).data.role == 'supervisor'
+          || (
+            firestore.exists(inspectionDocPath(orgId, inspectionId))
+            && firestore.get(inspectionDocPath(orgId, inspectionId)).data.ownerId == request.auth.uid
+            && firestore.get(inspectionDocPath(orgId, inspectionId)).data.status != 'approved'
+          )
+        );
     }
   }
 }

@@ -15,6 +15,7 @@ import { auth, db, handleFirestoreError, OperationType } from '../firebase/clien
 import { localStore, setMetaValue } from '../storage/indexeddb';
 import {
   computePhotoSyncState,
+  deletePhotoFromStorage,
   uploadInspectionPhotosToStorage,
   verifyPhotoStorageObjects,
 } from '../storage/photo-storage';
@@ -825,8 +826,9 @@ async function syncInspectionToFirestore(
       ]);
       const currentMeasIds = new Set(validatedMeasurements.map((_, idx) => buildMeasurementDocId(idx)));
       const currentPhotoIds = new Set(initialPhotoMetadata.map((p) => p.id));
+      const prunedStoragePaths: string[] = [];
 
-      return runTransaction(db, async (tx) => {
+      const txOutcome = await runTransaction(db, async (tx) => {
         const existingSnap = await tx.get(docRef);
         const localVersion = Math.max(rec.version || 1, 1);
 
@@ -915,6 +917,8 @@ async function syncInspectionToFirestore(
             });
             existingPhotoSnap.docs.forEach((d) => {
               if (!currentPhotoIds.has(d.id)) {
+                const stalePath = String((d.data() as Record<string, unknown>)?.storagePath || '');
+                if (stalePath) prunedStoragePaths.push(stalePath);
                 tx.delete(d.ref);
               }
             });
@@ -992,6 +996,8 @@ async function syncInspectionToFirestore(
         });
         return { ownerId: actorUid, version: 1 };
       });
+      await Promise.allSettled(prunedStoragePaths.map((p) => deletePhotoFromStorage(p)));
+      return txOutcome;
     },
     uploadPhotos: uploadInspectionPhotosToStorage,
     verifyPhotos: verifyPhotoStorageObjects,
@@ -1008,8 +1014,9 @@ async function syncInspectionToFirestore(
         collection(db, 'organisations', orgId, 'inspections', rec.id, 'photos')
       );
       const currentPhotoIds = new Set(finalPhotoMetadata.map((p) => p.id));
+      const prunedStoragePaths: string[] = [];
 
-      return runTransaction(db, async (tx) => {
+      const nextVer = await runTransaction(db, async (tx) => {
         const snap = await tx.get(docRef);
         if (!snap.exists()) {
           throw new Error('Remote inspection document disappeared before photo metadata could be saved.');
@@ -1033,11 +1040,15 @@ async function syncInspectionToFirestore(
         });
         existingPhotoSnap.docs.forEach((d) => {
           if (!currentPhotoIds.has(d.id)) {
+            const stalePath = String((d.data() as Record<string, unknown>)?.storagePath || '');
+            if (stalePath) prunedStoragePaths.push(stalePath);
             tx.delete(d.ref);
           }
         });
         return nextVer;
       });
+      await Promise.allSettled(prunedStoragePaths.map((p) => deletePhotoFromStorage(p)));
+      return nextVer;
     },
     saveLocalInspection: (updated) => localStore.saveInspection(updated),
   });

@@ -65,3 +65,33 @@ Test on at least one mid-range Android handset (e.g., 4–6 GB RAM) installed as
 - [ ] **Low Storage / Large Photo Batch**: Capturing 6 high-resolution camera photos compresses images (`<= 1024 px` JPEG) cleanly without crashing the tab or exceeding IndexedDB quota.
 - [ ] **App Restart Mid-Draft**: Leaving the New Inspection Form half-filled, swiping the PWA closed, and reopening restores the draft including the selected `equipmentId` link and captured photos.
 - [ ] **Printable / Exported Service Report**: Print preview (`A4`) wraps long customer/site addresses cleanly without clipping and visibly separates Technician Observations from Preliminary AI Guidance.
+
+---
+
+## 5. Legacy Embedded-Array Migration Policy
+
+- **Legacy records**: Inspections written before commit `0b72f4a` stored `structuredMeasurements` and `photoMetadata` directly as arrays on the parent `organisations/{orgId}/inspections/{inspectionId}` document.
+- **Read-time compatibility**: `fetchRemoteInspectionSnapshot` and `pullRemoteRecordsForOrganisation` read `/measurements` and `/photos` subcollections first, falling back to legacy embedded arrays only when the subcollections are empty.
+- **Lazy migration on owner sync**: Any subsequent owner sync writes measurements to `/measurements/m_XX` and photos to `/photos/{photoId}` inside the Firestore transaction and resets the parent doc's embedded `structuredMeasurements` and `photoMetadata` arrays to `[]`, preventing duplicate records.
+- **Retirement gate**: Legacy read fallback may be retired only after all active staging/production inspections have been migrated or archived and verified with zero empty-subcollection legacy records remaining.
+
+---
+
+## 6. Pilot Release Execution Record
+
+Record actual staging and Android device test runs below before inviting external pilot customers.
+
+| Case ID | Date | Environment / Firebase Project | Device & Browser | Tester | Status | Evidence / Notes |
+| --- | --- | --- | --- | --- | --- | --- |
+| `SEC-01`..`SEC-10` | 2026-11-29 | `demo-fieldops-rules-test` (Emulator) | Local JDK 21 + GitHub CI | Automated | **PASS** | 12/12 emulator tests passing |
+| `OFF-01` | _Pending_ | | | | | |
+| `OFF-02` | _Pending_ | | | | | |
+| `OFF-03` | _Pending_ | | | | | |
+| `OFF-04` | _Pending_ | | | | | |
+| `OFF-05` | _Pending_ | | | | | |
+| `AI-01` | _Pending_ | | | | | |
+| `AI-02` | _Pending_ | | | | | |
+| `AI-03` | _Pending_ | | | | | |
+| `AI-04` | _Pending_ | | | | | |
+| `AI-05` | _Pending_ | | | | | |
+| `AND-01` (Checklist) | _Pending_ | | | | | |

@@ -1,4 +1,4 @@
-import { getDownloadURL, getMetadata, ref, uploadBytes, uploadString } from 'firebase/storage';
+import { deleteObject, getDownloadURL, getMetadata, ref, uploadBytes, uploadString } from 'firebase/storage';
 import { storage } from '../firebase/client';
 import type {
   InspectionPhoto,
@@ -160,4 +160,18 @@ export async function verifyPhotoStorageObjects<
     }
   }
   return { photos: verified, downgradedCount };
+}
+
+/**
+ * Deletes a photo object from Firebase Storage idempotently (ignores storage/object-not-found).
+ */
+export async function deletePhotoFromStorage(storagePath: string): Promise<void> {
+  if (!storagePath || !storage) return;
+  try {
+    await deleteObject(ref(storage, storagePath));
+  } catch (err) {
+    const code = (err as { code?: string } | null)?.code || '';
+    if (code === 'storage/object-not-found') return;
+    throw err;
+  }
 }
