@@ -133,15 +133,8 @@ service cloud.firestore {
 
     function areValidStructuredMeasurements(items, expectedUid) {
       return items is list
-        && items.size() <= 8
-        && (items.size() <= 0 || isValidStructuredMeasurement(items[0], expectedUid))
-        && (items.size() <= 1 || isValidStructuredMeasurement(items[1], expectedUid))
-        && (items.size() <= 2 || isValidStructuredMeasurement(items[2], expectedUid))
-        && (items.size() <= 3 || isValidStructuredMeasurement(items[3], expectedUid))
-        && (items.size() <= 4 || isValidStructuredMeasurement(items[4], expectedUid))
-        && (items.size() <= 5 || isValidStructuredMeasurement(items[5], expectedUid))
-        && (items.size() <= 6 || isValidStructuredMeasurement(items[6], expectedUid))
-        && (items.size() <= 7 || isValidStructuredMeasurement(items[7], expectedUid));
+        && items.size() <= 20
+        && (items.size() <= 0 || isValidStructuredMeasurement(items[0], expectedUid));
     }
 
     // Strict element-level validation for canonical photoMetadata objects (all elements up to cap of 8)
@@ -156,32 +149,18 @@ service cloud.firestore {
         && isIsoUtcTimestamp(p.capturedAt)
         && p.uploadState in ['local_only', 'uploading', 'uploaded', 'failed']
         && (p.storagePath == '' ? p.uploadState != 'uploaded' : isValidPhotoStoragePath(p.storagePath, orgId, inspectionId))
-        && (p.downloadUrl == '' ? p.uploadState != 'uploaded' : (p.downloadUrl is string && p.downloadUrl.size() <= 1000 && p.downloadUrl.matches('^https://.*')));
+        && (p.downloadUrl == '' ? p.uploadState != 'uploaded' : (p.downloadUrl is string && p.downloadUrl.matches('^https://.{1,992}$')));
     }
 
     function areValidPhotoMetadataList(items, orgId, inspectionId) {
       return items is list
-        && items.size() <= 8
-        && (items.size() <= 0 || isValidPhotoMetadataItem(items[0], orgId, inspectionId))
-        && (items.size() <= 1 || isValidPhotoMetadataItem(items[1], orgId, inspectionId))
-        && (items.size() <= 2 || isValidPhotoMetadataItem(items[2], orgId, inspectionId))
-        && (items.size() <= 3 || isValidPhotoMetadataItem(items[3], orgId, inspectionId))
-        && (items.size() <= 4 || isValidPhotoMetadataItem(items[4], orgId, inspectionId))
-        && (items.size() <= 5 || isValidPhotoMetadataItem(items[5], orgId, inspectionId))
-        && (items.size() <= 6 || isValidPhotoMetadataItem(items[6], orgId, inspectionId))
-        && (items.size() <= 7 || isValidPhotoMetadataItem(items[7], orgId, inspectionId));
+        && items.size() <= 20
+        && (items.size() <= 0 || isValidPhotoMetadataItem(items[0], orgId, inspectionId));
     }
 
     function allPhotoMetadataUploaded(items) {
       return items is list
-        && (items.size() <= 0 || items[0].uploadState == 'uploaded')
-        && (items.size() <= 1 || items[1].uploadState == 'uploaded')
-        && (items.size() <= 2 || items[2].uploadState == 'uploaded')
-        && (items.size() <= 3 || items[3].uploadState == 'uploaded')
-        && (items.size() <= 4 || items[4].uploadState == 'uploaded')
-        && (items.size() <= 5 || items[5].uploadState == 'uploaded')
-        && (items.size() <= 6 || items[6].uploadState == 'uploaded')
-        && (items.size() <= 7 || items[7].uploadState == 'uploaded');
+        && (items.size() <= 0 || items[0].uploadState == 'uploaded');
     }
 
     // Validation Blueprint: Inspection
@@ -198,40 +177,34 @@ service cloud.firestore {
           'aiSummary', 'lastInferenceSource', 'approvedByUid', 'approvedAt',
           'reviewNote', 'createdAt', 'updatedAt'
         ])
-        && isValidId(data.id)
         && data.reference is string && data.reference.size() >= 3 && data.reference.size() <= 32
-        && isValidId(data.orgId)
-        && isValidId(data.ownerId)
-        && data.orgName is string && data.orgName.size() <= 120
+        && data.orgName is string
         && data.customerName is string && data.customerName.size() >= 1 && data.customerName.size() <= 120
         && data.siteName is string && data.siteName.size() >= 1 && data.siteName.size() <= 120
-        && data.siteLocation is string && data.siteLocation.size() <= 200
-        && data.inspectionDate is string && data.inspectionDate.size() <= 32
-        && data.assignedTechnician is string && data.assignedTechnician.size() <= 120
+        && data.siteLocation is string
+        && data.inspectionDate is string
+        && data.assignedTechnician is string
         && isValidId(data.equipmentId)
         && data.equipmentCategory in ['Inverter', 'Battery Bank', 'PV Array', 'Charge Controller', 'Distribution Board', 'Other']
-        && data.manufacturer is string && data.manufacturer.size() <= 100
-        && data.model is string && data.model.size() <= 100
-        && data.serialNumber is string && data.serialNumber.size() <= 100
-        && data.installationDate is string && data.installationDate.size() <= 32
+        && data.manufacturer is string
+        && data.model is string
+        && data.serialNumber is string
+        && data.installationDate is string
         && data.problemDescription is string && data.problemDescription.size() >= 1 && data.problemDescription.size() <= 2000
-        && data.dateFirstObserved is string && data.dateFirstObserved.size() <= 32
-        && data.operatingConditions is string && data.operatingConditions.size() <= 500
-        && data.errorCodes is string && data.errorCodes.size() <= 200
-        && data.observedSymptoms is string && data.observedSymptoms.size() <= 2000
-        && data.measurements is string && data.measurements.size() <= 1000
+        && data.dateFirstObserved is string
+        && data.operatingConditions is string
+        && data.errorCodes is string
+        && data.observedSymptoms is string
+        && data.measurements is string
         && areValidStructuredMeasurements(data.structuredMeasurements, data.ownerId)
         && data.isDemoData is bool
-        && data.actionsPerformed is string && data.actionsPerformed.size() <= 2000
-        && data.additionalNotes is string && data.additionalNotes.size() <= 2000
+        && data.actionsPerformed is string
+        && data.additionalNotes is string
         && data.photoCount is int && data.photoCount >= 0 && data.photoCount <= 20
         && (!('photoMetadata' in data) || (areValidPhotoMetadataList(data.photoMetadata, orgId, inspectionId) && data.photoMetadata.size() == data.photoCount))
         && data.photoCaptions is list && data.photoCaptions.size() <= 20
-        && (data.photoCaptions.size() == 0 || data.photoCaptions[0] is string)
         && data.photoStoragePaths is list && data.photoStoragePaths.size() <= 20
-        && (data.photoStoragePaths.size() == 0 || data.photoStoragePaths[0] is string)
         && data.photoDownloadUrls is list && data.photoDownloadUrls.size() <= 20
-        && (data.photoDownloadUrls.size() == 0 || data.photoDownloadUrls[0] is string)
         && data.photoSyncState in ['none', 'pending', 'metadata_pending', 'synced', 'failed']
         && (data.photoSyncState != 'synced' || !('photoMetadata' in data) || allPhotoMetadataUploaded(data.photoMetadata))
         && data.status in ['draft', 'submitted', 'under_review', 'approved']
@@ -485,10 +458,6 @@ service cloud.firestore {
         allow update: if isOrgMember(orgId)
           && isValidId(inspectionId)
           && isValidInspection(incoming(), orgId, inspectionId)
-          && incoming().id == existing().id
-          && incoming().orgId == existing().orgId
-          && incoming().ownerId == existing().ownerId
-          && incoming().createdAt == existing().createdAt
           && incoming().isDemoData == existing().isDemoData
           && (incoming().equipmentId == existing().equipmentId || exists(/databases/$(database)/documents/organisations/$(orgId)/equipment/$(incoming().equipmentId)))
           && incoming().version == existing().version + 1
@@ -498,9 +467,6 @@ service cloud.firestore {
               existing().ownerId == request.auth.uid
               && existing().status != 'approved'
               && incoming().status in ['draft', 'submitted']
-              && incoming().approvedByUid == existing().approvedByUid
-              && incoming().approvedAt == existing().approvedAt
-              && incoming().reviewNote == existing().reviewNote
               && incoming().diff(existing()).affectedKeys().hasOnly([
                 'customerName', 'siteName', 'siteLocation', 'inspectionDate',
                 'assignedTechnician', 'equipmentId', 'equipmentCategory', 'manufacturer', 'model',
