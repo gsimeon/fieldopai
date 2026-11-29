@@ -177,6 +177,24 @@ describe('Firebase Emulator Security Rules — RBAC, Inspection Ownership & Stor
         joinedAt: ts,
         updatedAt: ts,
       });
+      await db.doc(`organisations/${ORG_A}/equipment/eq_inv_001`).set({
+        id: 'eq_inv_001',
+        orgId: ORG_A,
+        ownerId: TECH_A1,
+        orgName: 'Alpha Solar Services',
+        category: 'Inverter',
+        manufacturer: 'SolarEdge',
+        model: 'SE10K-RWB48',
+        serialNumber: 'SE-884210',
+        siteName: 'Block B Inverter Room',
+        siteLocation: 'Lagos',
+        customerName: 'Lekki Cold-Chain Hub',
+        installationDate: '2024-05-14',
+        status: 'Operational',
+        version: 1,
+        createdAt: ts,
+        updatedAt: ts,
+      });
 
       await db.doc(`organisations/${ORG_B}`).set({
         id: ORG_B,
@@ -248,6 +266,7 @@ describe('Firebase Emulator Security Rules — RBAC, Inspection Ownership & Stor
       const invitePayload = (uid: string) => ({
         code: 'INV_ALPHA_2026',
         orgId: ORG_A,
+        orgName: 'Alpha Solar Services',
         role: 'technician',
         createdByUid: uid,
         maxUses: 5,
@@ -385,12 +404,12 @@ describe('Firebase Emulator Security Rules — RBAC, Inspection Ownership & Stor
       const techA2 = testEnv.authenticatedContext(TECH_A2, { email_verified: true });
       const supA = testEnv.authenticatedContext(SUP_A, { email_verified: true });
       const techB1 = testEnv.authenticatedContext(TECH_B1, { email_verified: true });
-      const eqPath = `organisations/${ORG_A}/equipment/eq_inv_001`;
+      const eqPath = `organisations/${ORG_A}/equipment/eq_inv_002`;
       const now = firebase.firestore.FieldValue.serverTimestamp();
 
       await assertSucceeds(
         techA1.firestore().doc(eqPath).set({
-          id: 'eq_inv_001',
+          id: 'eq_inv_002',
           orgId: ORG_A,
           ownerId: TECH_A1,
           orgName: 'Alpha Solar Services',
@@ -557,6 +576,14 @@ describe('Firebase Emulator Security Rules — RBAC, Inspection Ownership & Stor
           .firestore()
           .doc(`organisations/${ORG_A}/inspections/ins_bad_eq`)
           .set(buildValidInspectionPayload({ id: 'ins_bad_eq', equipmentId: 'eq/bad/id' }))
+      );
+
+      // Syntactically valid but unregistered equipmentId in ORG_A denied
+      await assertFails(
+        techA1
+          .firestore()
+          .doc(`organisations/${ORG_A}/inspections/ins_unregistered_eq`)
+          .set(buildValidInspectionPayload({ id: 'ins_unregistered_eq', equipmentId: 'eq_nonexistent_999' }))
       );
 
       // Omitted equipmentId denied
