@@ -19,6 +19,8 @@ import {
   FIREBASE_STORAGE_BUCKET,
   getAppCheckDiagnostics,
   signInWithGoogle,
+  signInWithGoogleRedirect,
+  checkRedirectResult,
   signOutUser,
   testFirestoreConnection,
 } from '../services/firebase/client';
@@ -350,18 +352,43 @@ export function FieldOpsProvider({ children }: { children: React.ReactNode }) {
     refreshEnvironmentReadiness();
   }, [navigatorOnline, offlineOverride, refreshEnvironmentReadiness]);
 
+  useEffect(() => {
+    checkRedirectResult()
+      .then((res) => {
+        if (res?.user) {
+          console.log('[Auth] Redirect sign-in success for:', res.user.email);
+        }
+      })
+      .catch((err) => {
+        console.warn('[Auth] checkRedirectResult:', err);
+      });
+  }, []);
+
   // Firebase Auth listener — strict account-partitioned workspace switch
   useEffect(() => {
     const unsubscribe = onAuthStateChanged(auth, async (fbUser) => {
+      console.log('[Auth] onAuthStateChanged:', fbUser ? `User: ${fbUser.email} (${fbUser.uid})` : 'No user');
       if (fbUser) {
         try {
           const savedOrg = (await getMetaValue<string>('org_name')) || 'Helios Grid Services Nigeria';
-          const profile = await ensureUserProfileAndOrgInFirestore(savedOrg);
-          if (profile) {
-            setUser(profile);
-            await pullRemoteRecordsForOrganisation(profile.orgId, profile.role);
-            await reloadLocalStores(profile.uid);
+          let profile = await ensureUserProfileAndOrgInFirestore(savedOrg, fbUser);
+          if (!profile) {
+            const fallbackOrgId = buildDeterministicOrgId(fbUser.uid);
+            profile = {
+              uid: fbUser.uid,
+              displayName: fbUser.displayName || 'Field Technician',
+              email: fbUser.email || '',
+              orgId: fallbackOrgId,
+              orgName: savedOrg,
+              role: 'technician',
+              isAuthenticated: true,
+            };
           }
+          setUser(profile);
+          await pullRemoteRecordsForOrganisation(profile.orgId, profile.role).catch((pullErr) => {
+            console.warn('[Sync] Pull remote records warning:', pullErr);
+          });
+          await reloadLocalStores(profile.uid);
         } catch (err) {
           console.error('Failed to initialize organisation workspace in Firestore:', err);
           const fallbackOrgId = buildDeterministicOrgId(fbUser.uid);
@@ -472,13 +499,35 @@ export function FieldOpsProvider({ children }: { children: React.ReactNode }) {
       return;
     }
     try {
+      console.log('[Auth] Attempting Google Sign-In with popup...');
       await signInWithGoogle();
       notify(
         'success',
         'Signed in with Google. Organisation-scoped Cloud Firestore & Storage sync enabled.'
       );
-    } catch (err) {
-      const message = err instanceof Error ? err.message : 'Google Sign-In failed.';
+    } catch (err: unknown) {
+      console.error('[Auth] Google Sign-In failed:', err);
+      const errorObj = err as { code?: string; message?: string };
+      if (
+        errorObj?.code === 'auth/popup-blocked' ||
+        errorObj?.code === 'auth/popup-closed-by-user' ||
+        errorObj?.code === 'auth/cancelled-popup-request'
+      ) {
+        notify('info', 'Popup blocked or closed by browser. Redirecting to Google Sign-In...');
+        try {
+          await signInWithGoogleRedirect();
+          return;
+        } catch (redirectErr) {
+          console.error('[Auth] Google Sign-In redirect failed:', redirectErr);
+        }
+      }
+      let message = errorObj?.message || 'Google Sign-In failed.';
+      if (errorObj?.code === 'auth/unauthorized-domain') {
+        const currentHost = typeof window !== 'undefined' ? window.location.hostname : 'current domain';
+        message = `Domain "${currentHost}" is not authorized in Firebase Console (Authentication -> Settings -> Authorized domains). Add "${currentHost}" to the list in Firebase Console.`;
+      } else if (errorObj?.code === 'auth/operation-not-allowed') {
+        message = 'Google Sign-In is not enabled in Firebase Console (Authentication -> Sign-in method).';
+      }
       notify('error', message);
     }
   }, [effectiveOnline, notify]);

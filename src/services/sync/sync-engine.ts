@@ -523,9 +523,10 @@ export function buildSyncQueueKey(
  * On first sign-in, creates organisation + supervisor membership atomically via writeBatch so Firestore rules' getAfter check succeeds cleanly.
  */
 export async function ensureUserProfileAndOrgInFirestore(
-  preferredOrgName: string
+  preferredOrgName: string,
+  userOverride?: { uid: string; displayName?: string | null; email?: string | null } | null
 ): Promise<UserProfileRecord | null> {
-  const user = auth.currentUser;
+  const user = userOverride || auth.currentUser;
   if (!user) return null;
 
   const userRef = doc(db, 'users', user.uid);
