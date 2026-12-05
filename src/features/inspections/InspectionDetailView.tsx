@@ -16,6 +16,7 @@ import {
 } from 'lucide-react';
 import { useFieldOps } from '../../context/FieldOpsContext';
 import { fetchRemoteInspectionSnapshot } from '../../services/sync/sync-engine';
+import { isBundledSamplePhotoSource } from '../../services/storage/photo-storage';
 import {
   applyRemoteSnapshotToLocal,
   buildInspectionConflictSummary,
@@ -722,7 +723,7 @@ export function InspectionDetailView({
             <div className="flex items-center justify-between gap-2">
               <h2 className="text-base font-semibold text-slate-900">Photographic Evidence</h2>
               <div className="flex items-center gap-3">
-                {inspection.photos.some((p) => p.uploadState !== 'uploaded') &&
+                {inspection.photos.some((p) => p.uploadState !== 'uploaded' && !isBundledSamplePhotoSource(p.dataUrl || '')) &&
                   readiness.effectiveOnline &&
                   user.isAuthenticated && (
                     <button
@@ -747,6 +748,27 @@ export function InspectionDetailView({
                 {inspection.photos.map((photo) => {
                   const imgSrc = photo.dataUrl || photo.downloadUrl || '';
                   const hasLocalCopy = Boolean(photo.dataUrl);
+                  // A bundled sample asset cannot be pushed to Storage, so it is never a real
+                  // upload failure — label it as a demonstration image instead of red text.
+                  const isSampleAsset = isBundledSamplePhotoSource(photo.dataUrl || '');
+                  const stateLabel =
+                    photo.uploadState === 'uploaded'
+                      ? 'Uploaded successfully'
+                      : photo.uploadState === 'failed'
+                        ? 'Upload failed'
+                        : photo.uploadState === 'uploading'
+                          ? 'Uploading...'
+                          : isSampleAsset
+                            ? 'Sample image (not uploaded)'
+                            : 'Saved on this device';
+                  const stateColor =
+                    photo.uploadState === 'uploaded'
+                      ? 'text-emerald-700 font-semibold'
+                      : photo.uploadState === 'failed'
+                        ? 'text-red-700 font-semibold'
+                        : isSampleAsset
+                          ? 'text-slate-500 font-medium'
+                          : 'text-amber-700 font-medium';
                   return (
                     <figure
                       key={photo.id}
@@ -771,22 +793,8 @@ export function InspectionDetailView({
                           <span className="truncate font-medium text-slate-800">
                             {photo.caption || 'Field photograph'}
                           </span>
-                          <span
-                            className={`font-mono text-[10px] shrink-0 ${
-                              photo.uploadState === 'uploaded'
-                                ? 'text-emerald-700 font-semibold'
-                                : photo.uploadState === 'failed'
-                                  ? 'text-red-700 font-semibold'
-                                  : 'text-amber-700 font-medium'
-                            }`}
-                          >
-                            {photo.uploadState === 'uploaded'
-                              ? 'Uploaded successfully'
-                              : photo.uploadState === 'failed'
-                                ? 'Upload failed'
-                                : photo.uploadState === 'uploading'
-                                  ? 'Uploading...'
-                                  : 'Saved on this device'}
+                          <span className={`font-mono text-[10px] shrink-0 ${stateColor}`}>
+                            {stateLabel}
                           </span>
                         </div>
                         <div className="flex items-center justify-between gap-2 text-[10px] font-mono text-slate-500">
@@ -801,6 +809,7 @@ export function InspectionDetailView({
                           </p>
                         )}
                         {photo.uploadState !== 'uploaded' &&
+                          !isSampleAsset &&
                           readiness.effectiveOnline &&
                           user.isAuthenticated && (
                             <div className="pt-1.5 space-y-1">

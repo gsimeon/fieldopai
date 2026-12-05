@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import {
+  assertVersionMatch,
   buildApprovalEventId,
   executeInspectionSyncLifecycle,
   isScopedPhotoStoragePath,
@@ -94,6 +95,7 @@ function makeInMemoryDeps(initial: {
   activeUid?: string;
   queue?: SyncQueueItem[];
   inspections?: InspectionRecord[];
+  equipment?: import('../../src/types/fieldops').EquipmentRecord[];
 }): {
   deps: SyncQueueExecutionDeps;
   queueMap: Map<string, SyncQueueItem>;
@@ -105,6 +107,9 @@ function makeInMemoryDeps(initial: {
   const activeUid = initial.activeUid ?? 'uid_tech_1';
   const queueMap = new Map((initial.queue ?? []).map((q) => [q.id, { ...q }]));
   const inspectionMap = new Map((initial.inspections ?? []).map((i) => [i.id, { ...i }]));
+  const equipmentMap = new Map(
+    (initial.equipment ?? []).map((e) => [e.id, { ...e }] as const)
+  );
 
   const removeSyncItem = vi.fn(async (id: string) => {
     queueMap.delete(id);
@@ -115,6 +120,9 @@ function makeInMemoryDeps(initial: {
   const saveInspection = vi.fn(async (rec: InspectionRecord) => {
     inspectionMap.set(rec.id, { ...rec });
   });
+  const saveEquipment = vi.fn(async (eq: import('../../src/types/fieldops').EquipmentRecord) => {
+    equipmentMap.set(eq.id, { ...eq });
+  });
 
   const deps: SyncQueueExecutionDeps = {
     getCurrentUser: () => ({ uid: activeUid }),
@@ -124,11 +132,12 @@ function makeInMemoryDeps(initial: {
       getInspections: async (scope?: string) =>
         Array.from(inspectionMap.values()).filter((i) => !scope || i.accountScope === scope),
       getWorkOrders: async () => [],
-      getEquipment: async () => [],
+      getEquipment: async (scope?: string) =>
+        Array.from(equipmentMap.values()).filter((e) => !scope || e.accountScope === scope),
       getInferenceLogs: async () => [],
       saveInspection,
       saveWorkOrder: vi.fn(async () => {}),
-      saveEquipment: vi.fn(async () => {}),
+      saveEquipment,
       saveInferenceLog: vi.fn(async () => {}),
       enqueueSync,
       removeSyncItem,
@@ -228,6 +237,55 @@ describe('Offline Sync Queue Behavioural Recovery', () => {
     expect(queueMap.size).toBe(0);
     expect(inspectionMap.get('ins_retry_1')?.version).toBe(2);
     expect(inspectionMap.get('ins_retry_1')?.syncState).toBe('synced');
+  });
+
+  it('never lets two concurrent sync runs interleave on the same queued record', async () => {
+    const localInspection = makeInspection({ id: 'ins_concurrent_1', version: 1 });
+    const queueItem: SyncQueueItem = {
+      id: 'q_inspection_ins_concurrent_1',
+      orgId: 'org_1',
+      accountScope: 'uid_tech_1',
+      entityType: 'inspection',
+      entityId: 'ins_concurrent_1',
+      reference: localInspection.reference,
+      operation: 'upsert',
+      attempts: 0,
+      queuedAt: '2026-11-28T08:30:00.000Z',
+    };
+
+    const { deps } = makeInMemoryDeps({
+      queue: [queueItem],
+      inspections: [localInspection],
+    });
+
+    let resolveSync: ((value: unknown) => void) | undefined;
+    const syncSpy = vi.fn(
+      () =>
+        new Promise((resolve) => {
+          resolveSync = resolve as (value: unknown) => void;
+        })
+    );
+    deps.syncInspection = syncSpy as unknown as SyncQueueExecutionDeps['syncInspection'];
+
+    // Fire two overlapping passes, exactly as the background flush + manual "Sync Now" do.
+    const first = processOfflineSyncQueue(true, 'org_1', deps);
+    const second = processOfflineSyncQueue(true, 'org_1', deps);
+
+    // Let the single in-flight pass reach the inspection sync (after its initial reads).
+    await vi.waitFor(() => expect(syncSpy).toHaveBeenCalledTimes(1));
+    // The overlapping pass must have joined the same run, not started a second one.
+    expect(syncSpy).toHaveBeenCalledTimes(1);
+
+    resolveSync?.({
+      updatedRecord: { ...localInspection, version: 2, syncState: 'synced' },
+      photosUploaded: 1,
+      photosFailed: 0,
+    });
+
+    const [firstSummary, secondSummary] = await Promise.all([first, second]);
+    expect(firstSummary).toEqual(secondSummary);
+    expect(firstSummary.syncedCount).toBe(1);
+    expect(syncSpy).toHaveBeenCalledTimes(1);
   });
 
   it('marks local inspection as conflict and preserves queue item when remote version diverges', async () => {
@@ -361,32 +419,32 @@ describe('Offline Sync Queue Behavioural Recovery', () => {
     };
 
     const { deps } = makeInMemoryDeps({
-      queue: [inspectionQueueItem, equipmentQueueItem],
+      queue: [{ ...inspectionQueueItem }, { ...equipmentQueueItem }],
       inspections: [localInspection],
+      equipment: [
+        {
+          id: 'eq_new_1',
+          orgId: 'org_1',
+          accountScope: 'uid_tech_1',
+          createdByUid: 'uid_tech_1',
+          ownerId: 'uid_tech_1',
+          orgName: 'Helios Grid',
+          category: 'Inverter',
+          manufacturer: 'Deye',
+          model: 'SUN-12K',
+          serialNumber: 'DY-99',
+          customerName: 'Lekki Hub',
+          siteName: 'Block B',
+          siteLocation: 'Lagos',
+          installationDate: '2025-01-01',
+          status: 'Needs Inspection',
+          syncState: 'pending_sync',
+          version: 1,
+          createdAt: '2026-11-28T08:00:00.000Z',
+          updatedAt: '2026-11-28T08:00:00.000Z',
+        },
+      ],
     });
-    deps.store.getEquipment = async () => [
-      {
-        id: 'eq_new_1',
-        orgId: 'org_1',
-        accountScope: 'uid_tech_1',
-        createdByUid: 'uid_tech_1',
-        ownerId: 'uid_tech_1',
-        orgName: 'Helios Grid',
-        category: 'Inverter',
-        manufacturer: 'Deye',
-        model: 'SUN-12K',
-        serialNumber: 'DY-99',
-        customerName: 'Lekki Hub',
-        siteName: 'Block B',
-        siteLocation: 'Lagos',
-        installationDate: '2025-01-01',
-        status: 'Needs Inspection',
-        syncState: 'pending_sync',
-        version: 1,
-        createdAt: '2026-11-28T08:00:00.000Z',
-        updatedAt: '2026-11-28T08:00:00.000Z',
-      },
-    ];
     deps.syncEquipment = vi.fn(async (eq) => {
       callOrder.push(`equipment:${eq.id}`);
       return { ...eq, syncState: 'synced' as const };
@@ -998,6 +1056,47 @@ describe('Full Photo Synchronisation & Recovery Lifecycle', () => {
     expect(saved.version).toBe(2);
     expect(saved.photos[0].uploadState).toBe('uploaded');
     expect(saved.photos[0].downloadUrl).toBe('https://storage.example.test/ph_local_1.jpg');
+  });
+
+  it('bases the photo metadata commit on the version just written, not the stale local record version', async () => {
+    const localInspection = makeInspection({ id: 'ins_version_base', version: 1 });
+    const receivedExpectedVersions: number[] = [];
+
+    const result = await executeInspectionSyncLifecycle(
+      localInspection,
+      'uid_tech_1',
+      'org_1',
+      {
+        // Remote already had v1 from a previous attempt, so this write lands as v2.
+        commitInspectionDoc: async () => ({ ownerId: 'uid_tech_1', version: 2 }),
+        uploadPhotos: async (targetOrgId, inspectionId, photos) => {
+          const out = photos.map((p) => ({
+            ...p,
+            storagePath: `organisations/${targetOrgId}/inspections/${inspectionId}/${p.id}.jpg`,
+            downloadUrl: `https://storage.example.test/${p.id}.jpg`,
+            uploadState: 'uploaded' as const,
+          }));
+          return {
+            photos: out,
+            photoSyncState: computePhotoSyncState(out),
+            uploadedCount: out.length,
+            failedCount: 0,
+          };
+        },
+        commitPhotoMetadata: async ({ expectedVersion }) => {
+          receivedExpectedVersions.push(expectedVersion);
+          // Firestore would reject a stale base: local v1 vs remote v2.
+          expect(() => assertVersionMatch('inspection', 'ins_version_base', expectedVersion, 2)).not.toThrow();
+          return expectedVersion + 1;
+        },
+        saveLocalInspection: vi.fn(),
+      }
+    );
+
+    expect(receivedExpectedVersions).toEqual([2]);
+    expect(result.updatedRecord.version).toBe(3);
+    expect(result.updatedRecord.syncState).toBe('synced');
+    expect(result.photosUploaded).toBeGreaterThan(0);
   });
 
   it('keeps inspection unsynced on partial photo failure and uploads only the failed photo on retry (or clean replacement after deletion)', async () => {

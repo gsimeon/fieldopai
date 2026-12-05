@@ -14,7 +14,20 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
 const PORT = Number(process.env.PORT) || 3000;
-const CLOUD_MODEL = 'gemini-4-hydrogen';
+// Cloud model is configurable so an overloaded or quota-limited model can be swapped without a
+// code change (e.g. GEMINI_MODEL="gemini-3.5-flash-lite" in .env).
+const CLOUD_MODEL = (process.env.GEMINI_MODEL || '').trim() || 'gemini-4-hydrogen';
+/**
+ * Free-tier quotas are per-model, so a single overloaded or exhausted model would otherwise
+ * break every field task. Each model is tried in order until one serves the request.
+ */
+const CLOUD_MODEL_FALLBACKS = (
+  process.env.GEMINI_MODEL_FALLBACKS || 'gemini-3.5-flash-lite,gemini-2.5-flash'
+)
+  .split(',')
+  .map((m) => m.trim())
+  .filter(Boolean);
+const CLOUD_MODEL_CHAIN = Array.from(new Set([CLOUD_MODEL, ...CLOUD_MODEL_FALLBACKS]));
 
 // Load Firebase projectId from firebase-applet-config.json for zero-IAM verifyIdToken()
 let firebaseProjectId = process.env.FIREBASE_PROJECT_ID || '';
@@ -112,6 +125,45 @@ function validateStartupConfig() {
   });
 }
 
+/**
+ * Pulls the HTTP status out of a @google/genai error. The SDK surfaces the provider status on
+ * `status` for some error shapes and only inside a JSON-encoded `message` for others, so both
+ * are inspected. Never rethrown — only used to classify the failure.
+ */
+function extractProviderStatus(err: unknown): number | null {
+  const direct = (err as { status?: unknown } | null)?.status;
+  if (typeof direct === 'number' && direct >= 400 && direct <= 599) return direct;
+  const message = err instanceof Error ? err.message : '';
+  const fromJson = message.match(/"code"\s*:\s*(\d{3})/);
+  if (fromJson) return Number(fromJson[1]);
+  if (/RESOURCE_EXHAUSTED|quota/i.test(message)) return 429;
+  if (/UNAVAILABLE/i.test(message)) return 503;
+  return null;
+}
+
+/** Models that rejected `thinkingConfig`; remembered so we stop paying a failed round-trip. */
+const modelsWithoutThinkingSupport = new Set<string>();
+
+function isThinkingUnsupported(err: unknown): boolean {
+  const message = err instanceof Error ? err.message : String(err);
+  return /thinking level is not supported|thinking.*not supported/i.test(message);
+}
+
+/** True when the model itself is saturated/missing, so the same model is not worth retrying. */
+function isModelSaturated(err: unknown): boolean {
+  const status = extractProviderStatus(err);
+  if (status === 429 || status === 503 || status === 404) return true;
+  const message = err instanceof Error ? err.message : String(err);
+  return /UNAVAILABLE|RESOURCE_EXHAUSTED|NOT_FOUND|high demand|quota/i.test(message);
+}
+
+/** Strips anything that could look like a credential before a reason reaches logs or clients. */
+function redactSecrets(message: string): string {
+  return message
+    .replace(/\bAIza[0-9A-Za-z_-]{10,}/g, '[redacted-key]')
+    .replace(/([?&](?:key|api_key)=)[^&\s]+/gi, '$1[redacted]');
+}
+
 function getGenAIClient(): GoogleGenAI {
   const apiKey = process.env.GEMINI_API_KEY;
   if (!apiKey || apiKey === 'MY_GEMINI_API_KEY') {
@@ -120,6 +172,10 @@ function getGenAIClient(): GoogleGenAI {
   return new GoogleGenAI({
     apiKey,
     httpOptions: {
+      // JSON mode (responseMimeType/responseSchema) and thinkingConfig are only enabled on the
+      // v1beta surface. The SDK defaults to v1, where these requests fail with
+      // "JSON mode is not enabled for api version v1" — so pin v1beta explicitly.
+      apiVersion: 'v1beta',
       headers: {
         'User-Agent': 'aistudio-build',
       },
@@ -133,6 +189,7 @@ const MAX_IMAGES_PER_REQUEST = 3;
 const MAX_DECODED_IMAGE_BYTES = 2.5 * 1024 * 1024;
 const MAX_BASE64_IMAGE_CHARS = Math.ceil(MAX_DECODED_IMAGE_BYTES * 1.37);
 const EXPRESS_JSON_BODY_LIMIT = '12mb';
+const SUPPORTED_INFER_IMAGE_MIMES = new Set(['image/jpeg', 'image/png', 'image/webp']);
 
 const InferRequestSchema = z.object({
   task: z
@@ -153,6 +210,8 @@ const InferRequestSchema = z.object({
   images: z
     .array(
       z.object({
+        // Images outside the supported MIME contract are dropped before validation (see the
+        // /api/ai/infer handler) so one unusable attachment can never fail a whole text task.
         mimeType: z.enum(['image/jpeg', 'image/png', 'image/webp']),
         base64Data: z
           .string()
@@ -430,10 +489,40 @@ async function startServer() {
     }
 
     // 4. Strict Zod payload validation
-    const parsedBody = InferRequestSchema.safeParse(req.body);
+    //
+    // Attachments outside the supported image contract (e.g. an SVG sample asset) are dropped
+    // first: a text task like `structure_notes` must never fail because of one unusable
+    // photograph. The client already transcodes, so this is defence in depth.
+    const rawBody = req.body as { images?: unknown } | null | undefined;
+    const sanitizedBody =
+      rawBody && Array.isArray(rawBody.images)
+        ? {
+            ...rawBody,
+            images: rawBody.images.filter((img: unknown) => {
+              const mime = (img as { mimeType?: unknown } | null)?.mimeType;
+              return (
+                typeof mime === 'string' &&
+                SUPPORTED_INFER_IMAGE_MIMES.has(mime.split(';')[0].trim().toLowerCase())
+              );
+            }),
+          }
+        : rawBody;
+
+    const parsedBody = InferRequestSchema.safeParse(sanitizedBody);
     if (!parsedBody.success) {
-      const firstIssue = parsedBody.error.issues[0]?.message || 'Invalid cloud inference payload.';
-      return res.status(400).json({ error: firstIssue });
+      const firstIssue = parsedBody.error.issues[0];
+      const path = firstIssue?.path?.join('.');
+      const reason = firstIssue?.message || 'Invalid cloud inference payload.';
+      logOperationalEvent('warn', 'ai_infer.invalid_payload', {
+        uid: verifiedUser.uid,
+        task: typeof (rawBody as { task?: unknown } | null)?.task === 'string'
+          ? String((rawBody as { task?: unknown }).task)
+          : null,
+        field: path || null,
+      });
+      return res.status(400).json({
+        error: path ? `${reason} (field: ${path})` : reason,
+      });
     }
 
     const { task, inspectionContext, images } = parsedBody.data;
@@ -457,18 +546,84 @@ async function startServer() {
       }
       parts.push({ text: promptText });
 
-      const response = await ai.models.generateContent({
-        model: CLOUD_MODEL,
-        contents: { parts },
-        config: {
-          systemInstruction: SYSTEM_SAFETY_INSTRUCTION,
-          responseMimeType: 'application/json',
-          responseSchema: STRUCTURED_SCHEMA,
-          thinkingConfig: {
-            thinkingLevel: task === 'cloud_analysis' ? ThinkingLevel.MEDIUM : ThinkingLevel.LOW,
-          },
-        },
+      // Try each model in the chain. Quota/overload and unsupported-thinking errors are handled
+      // here so one saturated model never fails the technician's request outright.
+      let response: Awaited<ReturnType<typeof ai.models.generateContent>> | null = null;
+      let servedModel = CLOUD_MODEL;
+      let lastError: unknown = null;
+
+      type AttemptMode = 'thinking' | 'no-thinking' | 'plain-json';
+      const buildConfig = (mode: AttemptMode) => ({
+        systemInstruction: SYSTEM_SAFETY_INSTRUCTION,
+        ...(mode === 'plain-json'
+          ? { responseMimeType: 'application/json' as const }
+          : {
+              responseMimeType: 'application/json' as const,
+              responseSchema: STRUCTURED_SCHEMA,
+            }),
+        ...(mode === 'thinking'
+          ? {
+              thinkingConfig: {
+                thinkingLevel: task === 'cloud_analysis' ? ThinkingLevel.MEDIUM : ThinkingLevel.LOW,
+              },
+            }
+          : {}),
       });
+
+      for (const model of CLOUD_MODEL_CHAIN) {
+        // Degrade the request shape before giving up on this model: some models reject
+        // thinkingConfig or a strict responseSchema with a 400 even though the payload is valid.
+        const modes: AttemptMode[] = modelsWithoutThinkingSupport.has(model)
+          ? ['no-thinking', 'plain-json']
+          : ['thinking', 'no-thinking', 'plain-json'];
+
+        let modelSucceeded = false;
+        for (const mode of modes) {
+          try {
+            response = await ai.models.generateContent({
+              model,
+              contents: { parts },
+              config: buildConfig(mode),
+            });
+            modelSucceeded = true;
+            servedModel = model;
+            if (mode === 'no-thinking') modelsWithoutThinkingSupport.add(model);
+            break;
+          } catch (attemptError) {
+            lastError = attemptError;
+            if (isThinkingUnsupported(attemptError) && mode === 'thinking') {
+              modelsWithoutThinkingSupport.add(model);
+            }
+            // A saturated or missing model will not improve with a different config.
+            if (isModelSaturated(attemptError)) break;
+          }
+        }
+
+        if (modelSucceeded) {
+          if (model !== CLOUD_MODEL) {
+            logOperationalEvent('warn', 'ai_infer.model_fallback_used', {
+              requestedModel: CLOUD_MODEL,
+              servedModel: model,
+            });
+          }
+          break;
+        }
+
+        logOperationalEvent('warn', 'ai_infer.model_unavailable', {
+          model,
+          providerStatus: extractProviderStatus(lastError) ?? null,
+          // Provider messages are safe to surface (no keys/stack traces) and are the only way
+          // to tell a schema/thinking rejection apart from quota or capacity pressure.
+          providerMessage:
+            lastError instanceof Error
+              ? redactSecrets(lastError.message.replace(/\s+/g, ' ')).slice(0, 240)
+              : null,
+        });
+      }
+
+      if (!response) {
+        throw lastError ?? new Error('All configured Gemini models were unavailable.');
+      }
 
       const rawText = (response.text ?? '').trim();
       if (!rawText) {
@@ -485,14 +640,14 @@ async function startServer() {
         uid: verifiedUser.uid,
         task,
         imageCount: images.length,
-        model: CLOUD_MODEL,
+        model: servedModel,
         appCheckVerified,
         durationMs,
       });
 
       return res.json({
         structured,
-        model: CLOUD_MODEL,
+        model: servedModel,
         inferenceSource: 'IN_CLOUD',
         durationMs,
         timestamp: new Date().toISOString(),
@@ -500,11 +655,25 @@ async function startServer() {
     } catch (err) {
       const durationMs = Math.round(performance.now() - started);
       const rawMessage = err instanceof Error ? err.message : 'Unknown error';
+      const providerStatus = extractProviderStatus(err);
+      const isQuota = providerStatus === 429 || /quota|rate limit|RESOURCE_EXHAUSTED/i.test(rawMessage);
+      const isUnavailable =
+        providerStatus === 503 || /UNAVAILABLE|overloaded|high demand/i.test(rawMessage);
+
       logOperationalEvent('error', 'ai_infer.failed', {
         uid: verifiedUser.uid,
         task,
         durationMs,
-        errorCode: rawMessage === 'CLOUD_KEY_UNCONFIGURED' ? 'CLOUD_KEY_UNCONFIGURED' : 'UPSTREAM_ERROR',
+        errorCode:
+          rawMessage === 'CLOUD_KEY_UNCONFIGURED'
+            ? 'CLOUD_KEY_UNCONFIGURED'
+            : isQuota
+              ? 'PROVIDER_QUOTA_EXHAUSTED'
+              : isUnavailable
+                ? 'PROVIDER_UNAVAILABLE'
+                : 'UPSTREAM_ERROR',
+        providerStatus: providerStatus ?? null,
+        providerMessage: redactSecrets(rawMessage.replace(/\s+/g, ' ')).slice(0, 240),
       });
 
       if (rawMessage === 'CLOUD_KEY_UNCONFIGURED') {
@@ -515,9 +684,37 @@ async function startServer() {
         });
       }
 
-      // Sanitize upstream provider errors so internal stack traces / quotas / keys are never leaked
+      // A quota/billing limit and a capacity spike need completely different operator action,
+      // so say which one it is instead of the old catch-all "failed temporarily" message.
+      if (isQuota) {
+        return res.status(429).json({
+          error:
+            `Cloud Gemini quota exhausted for model "${CLOUD_MODEL}" on this API key. ` +
+            'Raise the plan/billing limit or switch models; on-device inference and your saved record are unaffected.',
+          errorCode: 'PROVIDER_QUOTA_EXHAUSTED',
+          durationMs,
+          timestamp: new Date().toISOString(),
+        });
+      }
+
+      if (isUnavailable) {
+        return res.status(503).json({
+          error:
+            `Cloud Gemini model "${CLOUD_MODEL}" is temporarily overloaded by the provider. ` +
+            'Retry shortly, or use on-device inference; your local inspection record is unaffected.',
+          errorCode: 'PROVIDER_UNAVAILABLE',
+          durationMs,
+          timestamp: new Date().toISOString(),
+        });
+      }
+
+      // Sanitized upstream reason. Provider error text contains no credentials and is the only
+      // way for an operator to tell a schema rejection from a model/capacity problem.
+      const sanitizedReason = redactSecrets(rawMessage.replace(/\s+/g, ' ')).slice(0, 200);
       return res.status(502).json({
-        error: 'Cloud AI inference failed temporarily. Your local inspection record is unaffected.',
+        error: `Cloud AI inference failed. Your local inspection record is unaffected.${sanitizedReason ? ` (${sanitizedReason})` : ''}`,
+        errorCode: 'UPSTREAM_ERROR',
+        reason: sanitizedReason,
         durationMs,
         timestamp: new Date().toISOString(),
       });

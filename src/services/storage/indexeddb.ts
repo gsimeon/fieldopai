@@ -73,6 +73,37 @@ async function deleteFromStore(storeName: StoreName, key: string): Promise<void>
   });
 }
 
+/**
+ * Writes every operation inside ONE readwrite transaction (single atomic commit + single
+ * fsync) instead of one transaction per store. The whole transaction body is enqueued
+ * synchronously before yielding to the event loop — awaiting anything mid-transaction would
+ * let the browser auto-commit it early.
+ */
+async function runBulkWrite(
+  ops: Array<
+    | { type: 'put'; store: StoreName; value: unknown }
+    | { type: 'delete'; store: StoreName; key: string }
+  >
+): Promise<void> {
+  if (ops.length === 0) return;
+  const db = await openDB();
+  const storeNames = Array.from(new Set(ops.map((op) => op.store)));
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction(storeNames, 'readwrite');
+    tx.oncomplete = () => resolve();
+    tx.onerror = () => reject(tx.error);
+    tx.onabort = () => reject(tx.error ?? new Error('IndexedDB bulk write aborted.'));
+    for (const op of ops) {
+      const objectStore = tx.objectStore(op.store);
+      if (op.type === 'put') {
+        objectStore.put(op.value);
+      } else {
+        objectStore.delete(op.key);
+      }
+    }
+  });
+}
+
 export async function getMetaValue<T>(key: string): Promise<T | null> {
   const db = await openDB();
   return new Promise((resolve, reject) => {
@@ -422,8 +453,41 @@ export async function ensureInitialSeedData(): Promise<void> {
 }
 
 /**
+ * Pure helper: detects seeded / demo dataset records that a real organisation must never
+ * push into Cloud Firestore. Seeded demo inspections carry no `equipmentId`, so Firestore
+ * rules reject them (equipment existence check); they must stay as local sandbox data.
+ */
+export function isDemoOrSeedRecord(record: {
+  isDemoData?: boolean;
+  equipmentId?: string;
+}): boolean {
+  if (record.isDemoData === true) return true;
+  const equipmentId = typeof record.equipmentId === 'string' ? record.equipmentId.trim() : '';
+  return equipmentId.length === 0;
+}
+
+/**
+ * Builds the local-only copy of a demo/seed record after it is moved into a signed-in account.
+ * Keeps full field detail visible in the workspace but never queues it for Firestore sync.
+ */
+export function buildLocalOnlyDemoCopy<
+  T extends { orgId: string; accountScope: string; createdByUid: string; ownerId: string; syncState: string },
+>(record: T, uid: string, orgId: string, orgName: string): T {
+  return {
+    ...record,
+    orgId,
+    orgName,
+    accountScope: uid,
+    createdByUid: uid,
+    ownerId: uid,
+    syncState: 'local_only',
+  } as T;
+}
+
+/**
  * Explicitly claim local guest records into a newly signed-in user's account/org.
  * Only ever transfers records whose accountScope === LOCAL_GUEST_SCOPE (never another user's records).
+ * Seeded/demo records are carried over as local-only sandbox data and are NEVER queued for sync.
  */
 export async function claimGuestRecordsForAccount(
   uid: string,
@@ -441,6 +505,15 @@ export async function claimGuestRecordsForAccount(
   let claimed = 0;
 
   for (const ins of filterRecordsByAccountScope(inspections, LOCAL_GUEST_SCOPE)) {
+    if (isDemoOrSeedRecord(ins)) {
+      // Seeded demo inspection without a registered equipmentId can never satisfy Firestore
+      // rules (equipment existence + isValidId(equipmentId)); keep it as local sandbox data.
+      await putInStore(
+        STORES.inspections,
+        buildLocalOnlyDemoCopy(ins, uid, orgId, orgName)
+      );
+      continue;
+    }
     await putInStore(STORES.inspections, {
       ...ins,
       orgId,
@@ -531,6 +604,23 @@ export async function claimGuestRecordsForAccount(
 // Account-partitioned CRUD helpers
 export const localStore = {
   getAllInspectionsRaw: () => getAllFromStore<InspectionRecord>(STORES.inspections),
+
+  /**
+   * Atomic "save record + drop its draft" write. The inspection record and the in-progress
+   * form draft are committed in a single IndexedDB transaction so a save is one fsync instead
+   * of two sequential round-trips that the UI has to wait on.
+   */
+  saveInspectionAndClearDraft: (
+    item: InspectionRecord,
+    draftKey: string,
+    onCommit?: () => void
+  ) =>
+    runBulkWrite([
+      { type: 'put', store: STORES.inspections, value: item },
+      { type: 'delete', store: STORES.meta, key: draftKey },
+    ]).then(() => {
+      onCommit?.();
+    }),
 
   getInspections: async (accountScope?: string): Promise<InspectionRecord[]> => {
     const rows = await getAllFromStore<InspectionRecord>(STORES.inspections);

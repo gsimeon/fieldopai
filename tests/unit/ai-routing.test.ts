@@ -5,6 +5,7 @@ import {
   type InferenceDependencies,
 } from '../../src/services/ai/inference-router';
 import { classifyFirebaseInferenceSource } from '../../src/services/ai/firebase-ai-logic';
+import { normalizeImageMime, sniffImageMime } from '../../src/services/ai/cloud-inference';
 import type { StructuredAIOutput } from '../../src/types/fieldops';
 
 const MOCK_OUTPUT: StructuredAIOutput = {
@@ -31,6 +32,53 @@ const BASE_PARAMS = {
   accountScope: 'user_tech_1',
   effectiveOnline: true,
 };
+
+describe('Cloud inference image payload normalisation', () => {
+  it('accepts the three supported MIME types and normalises image/jpg', () => {
+    expect(normalizeImageMime('image/jpeg')).toBe('image/jpeg');
+    expect(normalizeImageMime('image/png')).toBe('image/png');
+    expect(normalizeImageMime('image/webp')).toBe('image/webp');
+    expect(normalizeImageMime('image/jpg')).toBe('image/jpeg');
+    expect(normalizeImageMime('IMAGE/PNG; charset=binary')).toBe('image/png');
+  });
+
+  it('rejects MIME types outside the /api/ai/infer contract instead of forwarding them', () => {
+    // An SVG sample asset previously reached the server and failed Zod enum validation,
+    // surfacing as "Invalid option: expected one of image/jpeg|image/png|image/webp".
+    expect(normalizeImageMime('image/svg+xml')).toBeNull();
+    expect(normalizeImageMime('image/gif')).toBeNull();
+    expect(normalizeImageMime('application/octet-stream')).toBeNull();
+    expect(normalizeImageMime(undefined)).toBeNull();
+    expect(normalizeImageMime('')).toBeNull();
+  });
+});
+
+describe('Image payload magic-byte verification', () => {
+  const bytes = (...values: number[]) => new Uint8Array(values);
+
+  it('detects JPEG, PNG and WEBP from their real container signatures', () => {
+    expect(sniffImageMime(bytes(0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46, 0x49, 0x46, 0x00, 0x01))).toBe(
+      'image/jpeg'
+    );
+    expect(
+      sniffImageMime(bytes(0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d))
+    ).toBe('image/png');
+    const webp = bytes(0x52, 0x49, 0x46, 0x46, 0x24, 0x00, 0x00, 0x00, 0x57, 0x45, 0x42, 0x50);
+    expect(sniffImageMime(webp)).toBe('image/webp');
+  });
+
+  it('returns null for an HTML fallback page, so the bytes are never sent as image/jpeg', () => {
+    // A root-relative sample path answered by the SPA fallback used to be forwarded as
+    // image/jpeg, which Gemini rejected with "Unable to process input image".
+    const html = new TextEncoder().encode('<!DOCTYPE html><html><head><title>FieldOps AI</title>');
+    expect(sniffImageMime(html)).toBeNull();
+  });
+
+  it('returns null for truncated payloads instead of guessing a format', () => {
+    expect(sniffImageMime(bytes())).toBeNull();
+    expect(sniffImageMime(bytes(0xff, 0xd8, 0xff))).toBeNull();
+  });
+});
 
 describe('Firebase AI Logic source classification', () => {
   it('maps ONLY_ON_DEVICE and ONLY_IN_CLOUD using authoritative SDK source', () => {

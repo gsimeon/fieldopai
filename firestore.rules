@@ -133,17 +133,29 @@ service cloud.firestore {
 
     // Strict element-level validation for canonical photoMetadata objects (enforced per document in /photos subcollection)
     // Enforces orgId/inspectionId storagePath scoping and requires storagePath + https downloadUrl when uploaded.
+    // Inline evidence (`photoData`) is permitted so photos can sync without Firebase Storage (Blaze-only);
+    // it is capped at ~1.2 MB of Base64 (~900 KB decoded) to stay within Firestore's 1 MiB document limit.
     function isValidPhotoMetadataItem(p, orgId, inspectionId) {
       return p is map
         && p.keys().hasAll(['id', 'caption', 'mimeType', 'capturedAt', 'storagePath', 'downloadUrl', 'uploadState'])
-        && p.keys().size() == 7
+        && p.keys().hasOnly(['id', 'caption', 'mimeType', 'capturedAt', 'storagePath', 'downloadUrl', 'uploadState', 'photoData', 'photoBytes'])
         && isValidId(p.id)
         && p.caption is string && p.caption.size() <= 200
         && p.mimeType in ['image/jpeg', 'image/png', 'image/webp']
         && isIsoUtcTimestamp(p.capturedAt)
         && p.uploadState in ['local_only', 'uploading', 'uploaded', 'failed']
         && (p.storagePath == '' ? p.uploadState != 'uploaded' : isValidPhotoStoragePath(p.storagePath, orgId, inspectionId))
-        && (p.downloadUrl == '' ? p.uploadState != 'uploaded' : (p.downloadUrl is string && p.downloadUrl.matches('^https://.{1,992}$')));
+        && (p.downloadUrl == '' ? p.uploadState != 'uploaded' : (p.downloadUrl is string && p.downloadUrl.matches('^https://.{1,992}$')))
+        && (
+          !('photoData' in p)
+          || (
+            p.photoData is string
+            && p.photoData.size() >= 32
+            && p.photoData.size() <= 1200000
+            && p.photoData.matches('^[A-Za-z0-9+/=]+$')
+          )
+        )
+        && (!('photoBytes' in p) || (p.photoBytes is int && p.photoBytes > 0 && p.photoBytes <= 900000));
     }
 
     // Validation Blueprint: Inspection

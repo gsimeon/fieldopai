@@ -16,6 +16,8 @@ import { localStore, setMetaValue } from '../storage/indexeddb';
 import {
   computePhotoSyncState,
   deletePhotoFromStorage,
+  estimateBase64DecodedBytes,
+  MAX_INLINE_PHOTO_BASE64_CHARS,
   uploadInspectionPhotosToStorage,
   verifyPhotoStorageObjects,
 } from '../storage/photo-storage';
@@ -25,6 +27,7 @@ import type {
   InferenceLogEntry,
   InspectionPhoto,
   InspectionRecord,
+  PhotoSyncSummaryState,
   PhotoUploadState,
   RemoteInspectionSnapshot,
   SyncedPhotoMetadata,
@@ -295,7 +298,22 @@ export function serializePhotoMetadata(
     const rawDownloadUrl = clampString(p.downloadUrl || '', 1000);
     const downloadUrl = rawDownloadUrl.startsWith('https://') ? rawDownloadUrl : '';
 
-    const hasValidRemoteEvidence = Boolean(storagePath && downloadUrl);
+    // Inline evidence: the Base64 payload travels in the /photos document because Firebase
+    // Storage requires the Blaze plan. Only keep it when it still fits the document budget.
+    const candidateInlineData = clampString(
+      (p as InspectionPhoto & { photoData?: string }).photoData || '',
+      MAX_INLINE_PHOTO_BASE64_CHARS + 1
+    );
+    const inlinePhotoData =
+      candidateInlineData && candidateInlineData.length <= MAX_INLINE_PHOTO_BASE64_CHARS
+        ? candidateInlineData
+        : '';
+    const inlinePhotoBytes = inlinePhotoData
+      ? (p as InspectionPhoto & { photoBytes?: number }).photoBytes ||
+        estimateBase64DecodedBytes(inlinePhotoData)
+      : 0;
+
+    const hasValidRemoteEvidence = Boolean(storagePath && (downloadUrl || inlinePhotoData));
     let uploadState: PhotoUploadState =
       p.uploadState && VALID_UPLOAD_STATES.has(p.uploadState)
         ? p.uploadState
@@ -303,7 +321,8 @@ export function serializePhotoMetadata(
           ? 'uploaded'
           : 'local_only';
 
-    // Relational integrity: never mark a photo as 'uploaded' unless both scoped storagePath and https downloadUrl exist
+    // Relational integrity: never mark a photo as 'uploaded' unless it actually carries
+    // recoverable evidence (a scoped storagePath plus either inline bytes or an https downloadUrl).
     if (uploadState === 'uploaded' && !hasValidRemoteEvidence) {
       uploadState = p.dataUrl ? 'local_only' : 'failed';
     }
@@ -316,8 +335,25 @@ export function serializePhotoMetadata(
       storagePath,
       downloadUrl,
       uploadState,
+      ...(inlinePhotoData ? { photoData: inlinePhotoData, photoBytes: inlinePhotoBytes } : {}),
     };
   });
+}
+
+/**
+ * Builds a human-readable reason for failed photographs so the sync banner names the actual
+ * cause (e.g. "ph_1: Original local image data is unavailable") instead of a bare count that
+ * forces the operator to dig through device storage to find out what went wrong.
+ */
+export function describePhotoFailures(photos: InspectionPhoto[], maxEntries = 2): string {
+  const failed = (photos || []).filter((p) => p.uploadState === 'failed');
+  if (failed.length === 0) return 'unknown reason';
+  const entries = failed.slice(0, maxEntries).map((p) => {
+    const reason = (p.uploadError || 'no detail recorded').replace(/\s+/g, ' ').trim();
+    return `${p.id}: ${reason}`;
+  });
+  const remaining = failed.length - entries.length;
+  return remaining > 0 ? `${entries.join('; ')} (+${remaining} more)` : entries.join('; ');
 }
 
 export function mapRemotePhotos(data: Record<string, unknown>): InspectionPhoto[] {
@@ -346,10 +382,16 @@ export function mapRemotePhotos(data: Record<string, unknown>): InspectionPhoto[
             ? item.mimeType
             : 'image/jpeg';
 
+        // Inline evidence travels in the /photos document; rebuild a renderable data URL from it so
+        // the photograph is visible on any device, not just the one that captured it.
+        const inlineData =
+          typeof item.photoData === 'string' && item.photoData.length >= 32 ? item.photoData : '';
+        const inlineDataUrl = inlineData ? `data:${mimeType};base64,${inlineData}` : '';
+
         return {
           id: sanitizePhotoId(item.id, idx),
-          // Keep dataUrl empty for remote-only photos so UI can distinguish local-device copies from cloud URLs
-          dataUrl: '',
+          // Keep dataUrl empty for URL-only photos so UI can distinguish local copies from cloud URLs
+          dataUrl: inlineDataUrl,
           downloadUrl: downloadUrl || undefined,
           storagePath: storagePath || undefined,
           mimeType,
@@ -673,7 +715,18 @@ export interface InspectionSyncLifecycleDeps {
     initialPhotoMetadata: SyncedPhotoMetadata[];
     initialPhotoSyncState: InspectionRecord['photoSyncState'];
   }) => Promise<{ ownerId: string; version: number }>;
-  uploadPhotos: typeof uploadInspectionPhotosToStorage;
+  uploadPhotos: (
+    orgId: string,
+    inspectionId: string,
+    photos: InspectionPhoto[]
+  ) => Promise<{
+    photos: InspectionPhoto[];
+    photoSyncState: PhotoSyncSummaryState;
+    uploadedCount: number;
+    failedCount: number;
+    /** Optional so existing callers/mocks stay valid; treated as 0 when absent. */
+    localOnlyCount?: number;
+  }>;
   verifyPhotos?: typeof verifyPhotoStorageObjects;
   commitPhotoMetadata: (params: {
     record: InspectionRecord;
@@ -755,7 +808,11 @@ export async function executeInspectionSyncLifecycle(
   }
   const finalPhotoMetadata = serializePhotoMetadata(updatedPhotos, photoScope);
   const photoSyncState = computePhotoSyncState(finalPhotoMetadata);
-  let finalVersion = txResult.version;
+  // Step 1 may have bumped the remote version (a second write to an existing document).
+  // The metadata commit must therefore compare against the record's *current* base version,
+  // not the version it carried when it was read from local storage.
+  const postCommitBaseVersion = txResult.version;
+  let finalVersion = postCommitBaseVersion;
 
   // Step 3: Commit updated photo metadata if Step 2 changed any photo upload state or produced failures
   const needsMetadataCommit =
@@ -766,7 +823,7 @@ export async function executeInspectionSyncLifecycle(
       finalVersion = await lifecycleDeps.commitPhotoMetadata({
         record,
         orgId,
-        expectedVersion: txResult.version,
+        expectedVersion: postCommitBaseVersion,
         finalPhotoMetadata,
         photoSyncState,
       });
@@ -784,7 +841,7 @@ export async function executeInspectionSyncLifecycle(
         ownerId: txResult.ownerId,
         photos: updatedPhotos,
         photoSyncState: pendingPhotoState,
-        version: txResult.version,
+        version: postCommitBaseVersion,
         syncState: isConflict ? 'conflict' : 'sync_failed',
         syncError: `Photos uploaded, but metadata commit failed: ${errObj.message}`,
       };
@@ -795,11 +852,34 @@ export async function executeInspectionSyncLifecycle(
   }
 
   if (photoUploadOutcome.failedCount > 0 || downgradedCount > 0 || (photoSyncState !== 'none' && photoSyncState !== 'synced')) {
-    // Persist uploaded/failed photo states locally, then fail the queue item so remaining photos retry
+    // Persist uploaded/failed photo states locally, then fail the queue item so remaining photos retry.
+    // Photos that are deliberately local-only (bundled samples, or evidence too large to embed) are
+    // NOT retryable failures: retrying would loop forever, so they must not block the record.
     const failedTotal = photoUploadOutcome.failedCount + downgradedCount;
+    const localOnlyTotal = photoUploadOutcome.localOnlyCount ?? 0;
+    const blockingFailures = failedTotal;
+
+    if (blockingFailures === 0 && localOnlyTotal > 0) {
+      // Everything that could sync has synced; the remainder stays on this device by design.
+      return {
+        updatedRecord: {
+          ...record,
+          orgId,
+          ownerId: txResult.ownerId,
+          photos: updatedPhotos,
+          photoSyncState: photoSyncState === 'pending' ? 'synced' : photoSyncState,
+          version: finalVersion,
+          syncState: 'synced',
+          syncError: undefined,
+        },
+        photosUploaded: photoUploadOutcome.uploadedCount,
+        photosFailed: 0,
+      };
+    }
+
     const errMsg =
-      failedTotal > 0
-        ? `${failedTotal} photograph(s) failed to upload or verify in Storage.`
+      blockingFailures > 0
+        ? `${blockingFailures} photograph(s) failed to upload or verify: ${describePhotoFailures(updatedPhotos)}`
         : 'Photographs are still pending cloud upload confirmation.';
     const partialErr = new Error(errMsg);
     const partialRecord: InspectionRecord = {
@@ -1306,7 +1386,62 @@ const DEFAULT_SYNC_QUEUE_DEPS: SyncQueueExecutionDeps = {
   deleteStoragePhoto: deletePhotoFromStorage,
 };
 
-export async function processOfflineSyncQueue(
+/**
+ * Ensures the equipment asset referenced by an inspection exists in Firestore before the
+ * inspection is written. Firestore rules require
+ * exists(organisations/{orgId}/equipment/{inspection.equipmentId}); without this dependency
+ * pass an inspection that was captured before its equipment syncs is rejected with
+ * permission-denied and stays queued forever.
+ *
+ * Never throws: equipment sync failures surface through the equipment queue item instead.
+ */
+async function ensureInspectionEquipmentDependencies(
+  record: InspectionRecord,
+  uid: string,
+  orgId: string,
+  deps: SyncQueueExecutionDeps
+): Promise<void> {
+  const equipmentId = (record.equipmentId || '').trim();
+  if (!equipmentId) return;
+  try {
+    const localEquipment = await deps.store.getEquipment(uid);
+    const match = localEquipment.find((item) => item.id === equipmentId);
+    if (!match) return;
+    if (match.syncState === 'synced') return;
+    const syncedEquipment = await deps.syncEquipment(match, uid, orgId);
+    await deps.store.saveEquipment(syncedEquipment);
+    await deps.store.removeSyncItem(buildSyncQueueKey('equipment', match.id));
+  } catch (err) {
+    console.warn(
+      '[Sync] Equipment dependency sync failed for inspection:',
+      record.id,
+      err instanceof Error ? err.message : err
+    );
+  }
+}
+
+/**
+ * Serialises sync runs. Two concurrent passes would both read a record at the same base
+ * version, both commit the parent document, and the second photo-metadata commit would then
+ * fail its optimistic-lock check ("local base version (1) does not match remote version (2)").
+ * The second pass simply joins the run already in flight.
+ */
+let activeSyncRun: Promise<SyncRunSummary> | null = null;
+
+export function processOfflineSyncQueue(
+  effectiveOnline: boolean,
+  orgId: string,
+  depsOverride?: Partial<SyncQueueExecutionDeps>
+): Promise<SyncRunSummary> {
+  if (activeSyncRun) return activeSyncRun;
+  const run = executeOfflineSyncQueue(effectiveOnline, orgId, depsOverride).finally(() => {
+    activeSyncRun = null;
+  });
+  activeSyncRun = run;
+  return run;
+}
+
+async function executeOfflineSyncQueue(
   effectiveOnline: boolean,
   orgId: string,
   depsOverride?: Partial<SyncQueueExecutionDeps>
@@ -1373,6 +1508,7 @@ export async function processOfflineSyncQueue(
         if (!rec) {
           throw new Error(`Queued inspection (${item.entityId}) was not found in local storage.`);
         }
+        await ensureInspectionEquipmentDependencies(rec, user.uid, orgId, deps);
         const res = await deps.syncInspection(rec, user.uid, orgId);
         photosUploaded += res.photosUploaded;
         photosFailed += res.photosFailed;
@@ -1501,17 +1637,31 @@ export async function pullRemoteRecordsForOrganisation(
       const resolvedMeasurements =
         sub.measurements.length > 0 ? sub.measurements : remoteSnapshot.structuredMeasurements;
       const resolvedPhotos = sub.photos.length > 0 ? sub.photos : remoteSnapshot.photos;
-      const localPhotoById = new Map((existing?.photos ?? []).map((p) => [p.id, p]));
+      // Match remote photos back onto local ones by ID, then by storage path. ID matching alone
+      // misses photos whose local id was sanitised or re-indexed, and a miss would wipe the
+      // on-device preview of a photo that was never successfully backed up to Storage.
+      const localPhotos = existing?.photos ?? [];
+      const localPhotoById = new Map(localPhotos.map((p) => [p.id, p]));
+      const localPhotoByPath = new Map(
+        localPhotos
+          .filter((p) => Boolean(p.storagePath))
+          .map((p) => [String(p.storagePath), p] as const)
+      );
       const photos =
         resolvedPhotos.length > 0
           ? resolvedPhotos.map((rp) => {
-              const localMatch = localPhotoById.get(rp.id);
+              const localMatch =
+                localPhotoById.get(rp.id) ||
+                (rp.storagePath ? localPhotoByPath.get(rp.storagePath) : undefined);
               return {
                 ...rp,
                 dataUrl: localMatch?.dataUrl || '',
+                // uploadError is a local-only diagnostic; nothing in Firestore carries it, so
+                // dropping it here would silently hide why a retry keeps failing.
+                uploadError: rp.uploadError || localMatch?.uploadError,
               };
             })
-          : existing?.photos ?? [];
+          : localPhotos;
 
       const merged: InspectionRecord = {
         id: remoteSnapshot.id,

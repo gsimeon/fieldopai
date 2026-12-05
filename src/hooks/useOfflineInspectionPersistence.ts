@@ -20,6 +20,9 @@ import {
 
 const ACTIVE_DRAFT_KEY = 'active_inspection_draft_v2';
 
+/** Exposed so a save can drop the draft inside the same IndexedDB transaction as the record. */
+export const INSPECTION_DRAFT_KEY = ACTIVE_DRAFT_KEY;
+
 export interface InspectionFormDraft {
   customerName: string;
   siteName: string;
@@ -42,12 +45,22 @@ export interface InspectionFormDraft {
   measurementCondition?: string;
   actionsPerformed: string;
   additionalNotes: string;
-  photos: InspectionPhoto[];
+  /**
+   * Photograph bytes are deliberately NOT persisted in the draft: inline data URLs can be
+   * 0.5–1 MB each and writing them on every debounced keystroke stalls the main thread.
+   * Photos live in the record itself and in `initialPhotos` (Quick Scan hand-off).
+   */
+  photos?: InspectionPhoto[];
   savedAt: string;
 }
 
 export interface PersistInspectionOptions {
   queueSync?: boolean;
+  /**
+   * Keep the local IndexedDB write as the only awaited work. The sync-queue write, the store
+   * reload and any cloud flush then run in the background so a Save click resolves immediately.
+   */
+  deferQueue?: boolean;
   preserveTimestamps?: boolean;
   clearSyncQueue?: boolean;
 }
@@ -138,6 +151,44 @@ export function useOfflineInspectionPersistence({
       await localStore.saveInspection(localRecord);
       setLastPersistedAt(timestamp);
 
+      const canSyncNow =
+        shouldQueue &&
+        effectiveOnline &&
+        (typeof navigator === 'undefined' || navigator.onLine) &&
+        isAuthenticated;
+
+      if (options.deferQueue) {
+        // Everything after the local write is best-effort background work: queue the cloud
+        // sync, refresh the stores, then flush. Failures stay retryable in the sync queue.
+        void (async () => {
+          try {
+            if (options.clearSyncQueue) {
+              await localStore.removeSyncItem(buildSyncQueueKey('inspection', localRecord.id));
+            } else if (shouldQueue) {
+              await queueEntityForSync(
+                'inspection',
+                localRecord.id,
+                localRecord.reference,
+                localRecord.orgId,
+                localRecord.accountScope
+              );
+            }
+            await onStoresUpdated();
+            if (canSyncNow) {
+              await flushQueuedInspections();
+              await onStoresUpdated();
+            }
+          } catch (err) {
+            console.warn(
+              '[Persistence] Deferred queue/flush failed for inspection:',
+              localRecord.id,
+              err instanceof Error ? err.message : err
+            );
+          }
+        })();
+        return { persistedLocally: true, queuedForSync: shouldQueue, syncedToFirestore: false };
+      }
+
       if (options.clearSyncQueue) {
         await localStore.removeSyncItem(buildSyncQueueKey('inspection', localRecord.id));
       } else if (shouldQueue) {
@@ -151,12 +202,6 @@ export function useOfflineInspectionPersistence({
       }
 
       await onStoresUpdated();
-
-      const canSyncNow =
-        shouldQueue &&
-        effectiveOnline &&
-        (typeof navigator === 'undefined' || navigator.onLine) &&
-        isAuthenticated;
 
       if (!canSyncNow) {
         return {
@@ -267,11 +312,21 @@ export function useOfflineInspectionDraft() {
     setLastDraftSavedAt(null);
   }, []);
 
+  /**
+   * Marks the draft as discarded without issuing another IndexedDB write. Used when the draft
+   * row was already deleted atomically alongside the saved record.
+   */
+  const markDraftCleared = useCallback(() => {
+    setRestoredDraft(null);
+    setLastDraftSavedAt(null);
+  }, []);
+
   return {
     restoredDraft,
     draftLoaded,
     lastDraftSavedAt,
     saveDraft,
     clearDraft,
+    markDraftCleared,
   };
 }

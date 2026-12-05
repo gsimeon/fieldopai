@@ -17,8 +17,12 @@ import {
 import { useFieldOps } from '../../context/FieldOpsContext';
 import { isValidEquipmentId } from '../../services/equipment/equipment-linking';
 import { validateStructuredMeasurements } from '../../services/sync/sync-engine';
+import { localStore } from '../../services/storage/indexeddb';
 import type { EquipmentCategory, InspectionPhoto } from '../../types/fieldops';
-import { useOfflineInspectionDraft } from '../../hooks/useOfflineInspectionPersistence';
+import {
+  INSPECTION_DRAFT_KEY,
+  useOfflineInspectionDraft,
+} from '../../hooks/useOfflineInspectionPersistence';
 
 interface NewInspectionFormProps {
   initialPhotos?: InspectionPhoto[];
@@ -163,9 +167,13 @@ export function NewInspectionForm({
     lastDraftSavedAt,
     saveDraft,
     clearDraft,
+    markDraftCleared,
   } = useOfflineInspectionDraft();
 
   const appliedRestoreRef = useRef(false);
+  // Latches once a save starts so the debounced autosave can never re-create the draft row
+  // that the save just committed away.
+  const saveStartedRef = useRef(false);
 
   // Restore any interrupted offline draft from IndexedDB after browser restart
   useEffect(() => {
@@ -205,7 +213,7 @@ export function NewInspectionForm({
 
   // Debounced auto-save to IndexedDB so in-progress offline edits survive browser restarts
   useEffect(() => {
-    if (!draftLoaded) return;
+    if (!draftLoaded || saveStartedRef.current) return;
     const hasContent =
       Boolean(selectedEquipmentId.trim()) ||
       Boolean(customerName.trim()) ||
@@ -217,6 +225,7 @@ export function NewInspectionForm({
     if (!hasContent) return;
 
     const timer = window.setTimeout(() => {
+      if (saveStartedRef.current) return;
       saveDraft({
         customerName,
         siteName,
@@ -239,7 +248,8 @@ export function NewInspectionForm({
         measurementCondition,
         actionsPerformed,
         additionalNotes,
-        photos,
+        // Photo data URLs are intentionally excluded: they are megabytes of base64 and the
+        // record itself already persists them, so drafting them on every keystroke is waste.
       }).catch(() => {});
     }, 450);
 
@@ -267,7 +277,7 @@ export function NewInspectionForm({
     measurementCondition,
     actionsPerformed,
     additionalNotes,
-    photos,
+    photos.length,
     saveDraft,
   ]);
 
@@ -541,6 +551,9 @@ export function NewInspectionForm({
     }
 
     setSaving(true);
+    // Latch immediately: stops the pending 450 ms autosave from re-writing the draft row
+    // while/after this save removes it.
+    saveStartedRef.current = true;
     try {
 
       const contextSuffix = [measurementPoint.trim(), measurementCondition.trim()]
@@ -586,7 +599,9 @@ export function NewInspectionForm({
         status,
       });
 
-      await clearDraft();
+      // The record and the draft removal are committed together in one IndexedDB transaction,
+      // so there is no second write to wait on here.
+      await localStore.saveInspectionAndClearDraft(created, INSPECTION_DRAFT_KEY, markDraftCleared);
 
       notify(
         'success',
@@ -596,6 +611,8 @@ export function NewInspectionForm({
       );
       onCreated(created.id);
     } catch (err) {
+      // Save did not commit: re-arm the autosave so in-progress notes stay protected.
+      saveStartedRef.current = false;
       setValidationError(err instanceof Error ? err.message : 'Failed to save inspection locally.');
     } finally {
       setSaving(false);

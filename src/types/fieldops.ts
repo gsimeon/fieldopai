@@ -93,6 +93,10 @@ export interface InspectionPhoto {
   downloadUrl?: string;
   uploadState?: PhotoUploadState;
   uploadError?: string;
+  /** Base64 evidence embedded for cloud sync when no object bucket is available. */
+  photoData?: string;
+  /** Decoded byte size of `photoData`. */
+  photoBytes?: number;
 }
 
 export interface SyncedPhotoMetadata {
@@ -103,6 +107,14 @@ export interface SyncedPhotoMetadata {
   storagePath: string;
   downloadUrl: string;
   uploadState: PhotoUploadState;
+  /**
+   * Base64 image payload, present when evidence is stored inline in Firestore instead of a
+   * cloud bucket (Firebase Storage requires the Blaze plan). `downloadUrl` stays `https:`-only
+   * for rule compatibility, so this is the authoritative remote copy of the bytes.
+   */
+  photoData?: string;
+  /** Approximate decoded byte size of `photoData`, used to enforce the Firestore free-tier budget. */
+  photoBytes?: number;
 }
 
 export interface StructuredMeasurement {

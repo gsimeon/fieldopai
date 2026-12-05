@@ -397,7 +397,7 @@ describe('Security & Sync Hardening Invariants', () => {
           uploadState: 'uploaded' as const,
         },
       ],
-      async (path) => path.endsWith('ph_ok.jpg')
+      async (photo) => photo.id === 'ph_ok'
     );
 
     expect(verified.downgradedCount).toBe(1);

@@ -149,6 +149,8 @@ interface FieldOpsContextValue {
       | 'updatedAt'
     >
   ) => Promise<EquipmentRecord>;
+  /** True when a record was explicitly created inside a signed-in organisation workspace. */
+  isAuthenticated: boolean;
   triggerSyncNow: () => Promise<SyncRunSummary>;
   toast: ToastMessage | null;
   dismissToast: () => void;
@@ -562,15 +564,22 @@ export function FieldOpsProvider({ children }: { children: React.ReactNode }) {
       if (summary.skippedReason) {
         notify('warning', summary.skippedReason);
       } else if (summary.failedCount > 0 || summary.photosFailed > 0) {
+        const queuedAfterRun = await localStore.getSyncQueue(user.uid);
+        const firstFailure = queuedAfterRun
+          .filter((item) => item.lastError)
+          .sort((a, b) => b.attempts - a.attempts)[0];
+        const reason = firstFailure?.lastError
+          ? ` Latest reason: ${firstFailure.lastError}`
+          : '';
         notify(
           'warning',
-          `Synced ${summary.syncedCount} record(s) & ${summary.photosUploaded} photo(s); ${summary.failedCount} record(s) / ${summary.photosFailed} photo(s) preserved locally for retry.`
+          `Synced ${summary.syncedCount} record(s) & ${summary.photosUploaded} photo(s); ${summary.failedCount} record(s) / ${summary.photosFailed} photo(s) preserved locally for retry.${reason}`
         );
       } else if (summary.syncedCount > 0) {
         notify(
           'success',
           `Synchronised ${summary.syncedCount} record(s)${
-            summary.photosUploaded > 0 ? ` and ${summary.photosUploaded} photo(s) to Firebase Storage` : ''
+            summary.photosUploaded > 0 ? ` and ${summary.photosUploaded} photo(s) to Firestore` : ''
           }.`
         );
       } else {
@@ -642,7 +651,12 @@ export function FieldOpsProvider({ children }: { children: React.ReactNode }) {
         createdAt: now,
         updatedAt: now,
       };
-      await persistInspectionRecord(record, { queueSync: true });
+      await persistInspectionRecord(record, {
+        // The local IndexedDB write is the save commit point. Queueing for cloud sync and the
+        // store reload run in the background so the Save button never blocks on them.
+        queueSync: false,
+        deferQueue: true,
+      });
       return record;
     },
     [accountScope, inspections.length, persistInspectionRecord, user.orgId, user.orgName, user.uid]
@@ -681,13 +695,15 @@ export function FieldOpsProvider({ children }: { children: React.ReactNode }) {
         });
 
         await localStore.saveInferenceLog(logEntry);
-        await queueEntityForSync(
-          'inference_log',
-          logEntry.id,
-          `${inspection.reference} (${result.actualSource})`,
-          user.orgId,
-          accountScope
-        );
+        if (user.isAuthenticated) {
+          await queueEntityForSync(
+            'inference_log',
+            logEntry.id,
+            `${inspection.reference} (${result.actualSource})`,
+            user.orgId,
+            accountScope
+          );
+        }
 
         const updatedInspection: InspectionRecord = {
           ...inspection,
@@ -695,17 +711,19 @@ export function FieldOpsProvider({ children }: { children: React.ReactNode }) {
           aiSummary: result.output.summary,
           lastInferenceSource: result.actualSource,
           version: Math.max(1, inspection.version || 1),
-          syncState: 'pending_sync',
+          syncState: user.isAuthenticated ? 'pending_sync' : 'local_only',
           updatedAt: new Date().toISOString(),
         };
         await localStore.saveInspection(updatedInspection);
-        await queueEntityForSync(
-          'inspection',
-          updatedInspection.id,
-          updatedInspection.reference,
-          user.orgId,
-          accountScope
-        );
+        if (user.isAuthenticated) {
+          await queueEntityForSync(
+            'inspection',
+            updatedInspection.id,
+            updatedInspection.reference,
+            user.orgId,
+            accountScope
+          );
+        }
         await reloadLocalStores();
 
         if (effectiveOnline && user.isAuthenticated) {
@@ -741,13 +759,15 @@ export function FieldOpsProvider({ children }: { children: React.ReactNode }) {
           effectiveOnline,
         });
         await localStore.saveInferenceLog(logEntry);
-        await queueEntityForSync(
-          'inference_log',
-          logEntry.id,
-          `HYBRID-POC (${result.actualSource})`,
-          user.orgId,
-          accountScope
-        );
+        if (user.isAuthenticated) {
+          await queueEntityForSync(
+            'inference_log',
+            logEntry.id,
+            `HYBRID-POC (${result.actualSource})`,
+            user.orgId,
+            accountScope
+          );
+        }
         await reloadLocalStores();
         if (effectiveOnline && user.isAuthenticated) {
           processOfflineSyncQueue(true, user.orgId).then(() => reloadLocalStores());
@@ -771,6 +791,8 @@ export function FieldOpsProvider({ children }: { children: React.ReactNode }) {
       const seq = String(workOrders.length + 109).padStart(4, '0');
       const id = `wo_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
       const reference = `WO-2026-${seq}`;
+      // Guest-workspace work orders stay local sandbox data; never queue them as cloud writes.
+      const isLocalSandboxRecord = !user.isAuthenticated;
       const record: WorkOrderRecord = {
         ...data,
         id,
@@ -780,13 +802,15 @@ export function FieldOpsProvider({ children }: { children: React.ReactNode }) {
         createdByUid: user.uid,
         ownerId: user.uid,
         orgName: data.orgName || user.orgName,
-        syncState: 'pending_sync',
+        syncState: isLocalSandboxRecord ? 'local_only' : 'pending_sync',
         version: 1,
         createdAt: now,
         updatedAt: now,
       };
       await localStore.saveWorkOrder(record);
-      await queueEntityForSync('work_order', record.id, record.reference, user.orgId, accountScope);
+      if (!isLocalSandboxRecord) {
+        await queueEntityForSync('work_order', record.id, record.reference, user.orgId, accountScope);
+      }
       await reloadLocalStores();
       if (effectiveOnline && user.isAuthenticated) {
         processOfflineSyncQueue(true, user.orgId).then(() => reloadLocalStores());
@@ -807,14 +831,17 @@ export function FieldOpsProvider({ children }: { children: React.ReactNode }) {
 
   const updateWorkOrder = useCallback(
     async (record: WorkOrderRecord) => {
+      const isLocalSandboxRecord = !user.isAuthenticated;
       const updated: WorkOrderRecord = {
         ...record,
         version: Math.max(1, record.version || 1),
-        syncState: 'pending_sync',
+        syncState: isLocalSandboxRecord ? 'local_only' : 'pending_sync',
         updatedAt: new Date().toISOString(),
       };
       await localStore.saveWorkOrder(updated);
-      await queueEntityForSync('work_order', updated.id, updated.reference, updated.orgId, accountScope);
+      if (!isLocalSandboxRecord) {
+        await queueEntityForSync('work_order', updated.id, updated.reference, updated.orgId, accountScope);
+      }
       await reloadLocalStores();
       if (effectiveOnline && user.isAuthenticated) {
         processOfflineSyncQueue(true, user.orgId).then(() => reloadLocalStores());
@@ -827,6 +854,8 @@ export function FieldOpsProvider({ children }: { children: React.ReactNode }) {
     async (data) => {
       const now = new Date().toISOString();
       const id = `eq_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+      // Guest-workspace assets stay local sandbox data; never queue them as cloud writes.
+      const isLocalSandboxRecord = !user.isAuthenticated;
       const record: EquipmentRecord = {
         ...data,
         id,
@@ -835,19 +864,21 @@ export function FieldOpsProvider({ children }: { children: React.ReactNode }) {
         createdByUid: user.uid,
         ownerId: user.uid,
         orgName: data.orgName || user.orgName,
-        syncState: 'pending_sync',
+        syncState: isLocalSandboxRecord ? 'local_only' : 'pending_sync',
         version: 1,
         createdAt: now,
         updatedAt: now,
       };
       await localStore.saveEquipment(record);
-      await queueEntityForSync(
-        'equipment',
-        record.id,
-        record.serialNumber || record.model,
-        user.orgId,
-        accountScope
-      );
+      if (!isLocalSandboxRecord) {
+        await queueEntityForSync(
+          'equipment',
+          record.id,
+          record.serialNumber || record.model,
+          user.orgId,
+          accountScope
+        );
+      }
       await reloadLocalStores();
       if (effectiveOnline && user.isAuthenticated) {
         processOfflineSyncQueue(true, user.orgId).then(() => reloadLocalStores());
@@ -916,6 +947,7 @@ export function FieldOpsProvider({ children }: { children: React.ReactNode }) {
         createWorkOrder,
         updateWorkOrder,
         addEquipment,
+        isAuthenticated: user.isAuthenticated,
         triggerSyncNow,
         toast,
         dismissToast,

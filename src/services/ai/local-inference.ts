@@ -6,21 +6,22 @@ interface ChromeLanguageModelSession {
   destroy?: () => void;
 }
 
+interface ChromeLanguageModelCreateOptions {
+  systemPrompt?: string;
+  monitor?: (monitor: EventTarget) => void;
+  expectedInputLanguages?: string[];
+  expectedOutputLanguages?: string[];
+}
+
 interface ChromeLanguageModelAPI {
   availability: () => Promise<string>;
-  create: (options?: {
-    systemPrompt?: string;
-    monitor?: (monitor: EventTarget) => void;
-  }) => Promise<ChromeLanguageModelSession>;
+  create: (options?: ChromeLanguageModelCreateOptions) => Promise<ChromeLanguageModelSession>;
 }
 
 interface LegacyWindowAI {
   languageModel?: {
     capabilities?: () => Promise<{ available: string }>;
-    create?: (options?: {
-      systemPrompt?: string;
-      monitor?: (monitor: EventTarget) => void;
-    }) => Promise<ChromeLanguageModelSession>;
+    create?: (options?: ChromeLanguageModelCreateOptions) => Promise<ChromeLanguageModelSession>;
   };
 }
 
